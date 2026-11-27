@@ -22,8 +22,20 @@
 		},
 	},
 
-	// No cron triggers: nothing is deleted automatically. Emails are kept until
-	// you remove them yourself (see reset.sql for a manual wipe).
+	// No cron triggers by default: nothing is deleted automatically. Emails are
+	// kept until you remove them yourself (see reset.sql for a manual wipe).
+	//
+	// Retention cleanup is opt-in. To enable the daily cleanup implemented in
+	// `scheduled()` (src/index.ts):
+	//
+	//   1. uncomment the block below and deploy
+	//   2. set the secret:  wrangler secret put RETENTION_DAYS   (e.g. 90)
+	//
+	// Without a cron trigger the `scheduled()` handler is never invoked.
+	//
+	// "triggers": {
+	// 	"crons": ["0 3 * * *"],
+	// },
 
 	// Smart Placement
 	// Docs: https://developers.cloudflare.com/workers/configuration/smart-placement/

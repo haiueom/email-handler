@@ -24,6 +24,14 @@ interface Env {
 	/** Comma-separated domain patterns to block (`*` wildcard). */
 	BLOCK_PATTERNS?: string;
 	/**
+	 * Delete stored emails older than this many days.
+	 *
+	 * Retention is opt-in and needs a cron trigger in `wrangler.jsonc`: without
+	 * one, `scheduled()` is never invoked and this value is inert. Unset, empty,
+	 * or non-positive values also disable the cleanup.
+	 */
+	RETENTION_DAYS?: string;
+	/**
 	 * Optional R2 binding for full-fidelity raw MIME.
 	 *
 	 * When present, messages larger than the inline cap are archived to R2 and
