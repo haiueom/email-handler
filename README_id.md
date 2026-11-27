@@ -8,18 +8,20 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 
 ## Fitur Utama
 
-- **Penguraian email**: Mengurai MIME mentah dengan `postal-mime`, mengekstrak teks dari HTML, dan mendeteksi kode OTP.
+- **Penguraian email**: Mengurai MIME mentah dengan `postal-mime`, mengekstrak teks dari HTML, dan mendeteksi kode OTP (numerik maupun alfanumerik, dengan tingkatan keyword kuat/lemah agar tidak salah deteksi).
 - **Blocklist pengirim**: Menolak email dari alamat tertentu atau pola domain (mendukung wildcard `*`, dikonfigurasi via env vars).
 - **Penyimpanan D1**: Menyimpan data email lengkap (pengirim, penerima, subjek, body teks, body HTML, MIME mentah) di Cloudflare D1.
 - **Notifikasi Discord**: Mengirimkan ringkasan `.txt` dengan kode OTP ke Discord webhook.
 - **Notifikasi Telegram**: Mengirimkan ringkasan ke chat Telegram via bot API.
+- **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After`) dengan timeout 10 detik per percobaan.
+- **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; MIME mentah di atas 256 KB disimpan sebagai penanda eksplisit.
 
 ## Cara Kerja
 
 Pada setiap email masuk:
 
 1. MIME mentah diurai; pengirim dicek terhadap blocklist — email yang diblokir akan di-reject dengan `setReject`.
-2. Teks diekstrak dari body HTML (dengan decoding entity); kode OTP dideteksi.
+2. Teks diekstrak dari body HTML (dengan decoding entity named/decimal/hex); kode OTP dideteksi.
 3. Email lengkap disimpan ke D1.
 4. Ringkasan `.txt` dibuat dan dikirim ke Discord/Telegram dengan kode OTP yang disorot.
 5. Jika terjadi error, email mentah diteruskan ke `FALLBACK_EMAIL` jika dikonfigurasi.
@@ -36,6 +38,8 @@ Pada setiap email masuk:
 | `FALLBACK_EMAIL`      | Alamat email penerima cadangan jika pemrosesan gagal      | Ya    |
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
+| `RETENTION_DAYS`      | Hapus email tersimpan yang lebih tua dari N hari          | Tidak |
+| `RAW_BUCKET`          | Binding R2 opsional untuk arsip MIME mentah di atas 256 KB | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
 
@@ -87,6 +91,17 @@ Salin `database_id` dari output dan ganti di `wrangler.jsonc`:
 
 ### 3. Inisialisasi skema database
 
+`schema.sql` bersifat idempotent (`CREATE TABLE IF NOT EXISTS` plus index) dan **tidak pernah menghapus data**, jadi aman dijalankan ulang setelah upgrade.
+
+Upgrade database yang dibuat sebelum kolom dedupe `message_id` ada? Jalankan migrasi sekali jalan dulu:
+
+```bash
+wrangler d1 execute email-db --local --file=migrations/001-add-message-id.sql
+wrangler d1 execute email-db --remote --file=migrations/001-add-message-id.sql
+```
+
+Database baru tidak perlu ini — `schema.sql` sudah membuat kolomnya.
+
 Untuk development lokal:
 
 ```bash
@@ -98,6 +113,8 @@ Untuk production:
 ```bash
 wrangler d1 execute email-db --remote --file=schema.sql
 ```
+
+> Untuk menghapus seluruh data, gunakan `reset.sql` — isinya `DROP TABLE emails` dan menghapus semua pesan tersimpan. Jangan pernah mengarahkan `reset.sql` ke production secara tidak sengaja.
 
 ### 4. Konfigurasi variabel lingkungan
 
@@ -141,8 +158,10 @@ pnpm deploy
 
 ## Skema Database
 
+Didefinisikan di `schema.sql` (idempotent). `reset.sql` adalah versi destruktifnya.
+
 ```sql
-CREATE TABLE emails (
+CREATE TABLE IF NOT EXISTS emails (
     id INTEGER PRIMARY KEY,
     recipient TEXT,
     sender TEXT,
@@ -150,9 +169,64 @@ CREATE TABLE emails (
     body_text TEXT,
     body_html TEXT,
     raw_email TEXT,
+    message_id TEXT,
     received_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_emails_received_at ON emails (received_at);
+CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails (sender);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_emails_message_id ON emails (message_id);
 ```
+
+### Dedupe
+
+`computeDedupeKey(messageId, rawBuffer)` di `src/dedupe.ts` menghasilkan nilai yang disimpan di `message_id`:
+
+- `mid:<message-id huruf kecil>` jika pesan punya header `Message-ID` (diutamakan, tetap sama meski byte berbeda)
+- `sha256:<hex>` dari MIME mentah jika tidak ada
+
+`saveEmail()` memakai `INSERT ... ON CONFLICT(message_id) DO NOTHING` dan mengembalikan `{ status: 'duplicate' }` ketika `meta.changes === 0`. `handleEmail()` lalu berhenti tanpa mengirim notifikasi, jadi retry dari Email Routing tidak bisa menghasilkan baris ganda atau pesan OTP ganda. Index `UNIQUE` membolehkan banyak `NULL`, sehingga baris lama tetap valid.
+
+Database yang dibuat sebelum kolom ini ada perlu migrasi sekali jalan `migrations/001-add-message-id.sql` sebelum menjalankan `schema.sql`.
+
+### Batas ukuran pesan
+
+| Batas              | Perilaku                                                           |
+| ------------------ | ------------------------------------------------------------------ |
+| 10 MB (`rawSize`)  | Tidak diurai; langsung diteruskan ke `FALLBACK_EMAIL`.             |
+| 256 KB MIME mentah | `raw_email` menyimpan penanda eksplisit `[raw MIME omitted: …]`.   |
+| 4096 karakter      | Teks pesan Telegram dipotong sebelum dikirim.                      |
+
+Penanda MIME mentah ada supaya baris tidak pernah menjadi salinan email yang terpotong diam-diam.
+
+### Arsip pesan besar (opsional)
+
+Tambahkan binding R2 bernama `RAW_BUCKET` untuk menyimpan salinan penuh pesan di atas 256 KB:
+
+```jsonc
+"r2_buckets": [
+  { "binding": "RAW_BUCKET", "bucket_name": "email-raw" }
+]
+```
+
+```bash
+wrangler r2 bucket create email-raw
+```
+
+Jika binding ada, `storeRaw()` mengunggah byte mentah ke `raw/<sha256>.eml` dan D1 menyimpan penunjuk (`[raw MIME archived in R2: …]`). Kalau unggahan gagal, error dicatat dan penanda tetap dipakai sehingga baris tetap tersimpan. Tanpa binding, perilakunya tidak berubah.
+
+### Retry notifikasi
+
+Panggilan Discord dan Telegram mencoba ulang hingga 3 kali pada `408`/`425`/`429`/`5xx`, menghormati `Retry-After`, dan membatalkan tiap percobaan setelah 10 detik (`src/http.ts`). Kegagalan dicatat ke log dan tidak pernah menggagalkan handler email.
+
+### Retensi
+
+`wrangler.jsonc` mendeklarasikan cron harian (`0 3 * * *`) yang memanggil `scheduled()` di `src/index.ts`. Pembersihan **mati secara default**: tidak ada yang dihapus kecuali `RETENTION_DAYS` diisi bilangan bulat positif.
+
+- `parseRetentionDays()` mengembalikan `null` untuk nilai kosong, bukan bilangan bulat, nol, atau negatif, sehingga nilai salah tidak pernah menghapus data.
+- `deleteOldEmails(db, days)` menjalankan `DELETE FROM emails WHERE received_at < datetime('now', ?)`. Batas waktu dihitung SQLite sehingga memakai jam database dan cocok dengan format teks `received_at`.
+- Pembersihan berjalan di dalam `ctx.waitUntil()`; kegagalan dicatat ke log dan tidak menggagalkan invocation.
 
 ## CI
 
@@ -162,10 +236,13 @@ GitHub Actions menjalankan typecheck, Prettier, dan test pada push/PR ke `main`/
 
 ```bash
 pnpm dev          # Dev lokal via wrangler
-pnpm deploy       # Deploy ke Cloudflare
-pnpm deploy-min   # Deploy dengan minifikasi
+pnpm deploy       # Verifikasi, lalu deploy ke Cloudflare
+pnpm deploy-min   # Verifikasi, lalu deploy dengan minifikasi
 pnpm cf-typegen   # Generate tipe binding Cloudflare
 pnpm typecheck    # Menjalankan pemeriksaan tipe TypeScript
 pnpm test         # Menjalankan unit test (Vitest)
+pnpm format:check # Pemeriksaan Prettier untuk src/ dan tests/
+pnpm bundle:check # wrangler deploy --dry-run (validitas bundle)
+pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Menjalankan pemeriksaan TypeScript + Prettier
 ```

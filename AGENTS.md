@@ -18,9 +18,14 @@ email-handler/
 │   ├── parser.ts             # HTML text extraction, OTP detection, summary formatting
 │   ├── discord.ts            # Discord webhook notification
 │   ├── telegram.ts           # Telegram notification
+│   ├── http.ts               # fetch with timeout + bounded retries (429/5xx)
+│   ├── dedupe.ts             # Stable dedupe key (Message-ID or SHA-256)
 │   ├── filter.ts             # Sender blocklist logic
+│   ├── env.d.ts              # Env var types that survive cf-typegen
 │   └── types.ts              # TypeScript types
-├── schema.sql                # D1 database schema
+├── schema.sql                # D1 schema (idempotent, never drops data)
+├── reset.sql                 # DESTRUCTIVE: DROP TABLE emails (manual only)
+├── migrations/               # One-time upgrades for existing databases
 ├── wrangler.jsonc            # Cloudflare Workers config
 ├── .pre-commit-config.yaml   # Pre-commit hooks
 ├── .github/workflows/ci.yml  # CI workflow
@@ -36,16 +41,18 @@ email-handler/
 2. **Parse MIME** with `postal-mime`
 3. **Check blocklist** via `isSenderBlocked(sender, env)` — rejects with `message.setReject()` if blocked
 4. **Extract text**: Prefers `parsedEmail.text`, falls back to `extractTextFromHtml(html)` for HTML-only emails
-5. **Save to D1** via `saveEmail()` — returns row ID
-6. **Build summary** with `buildEmailSummary()` — formats as plain text
-7. **Send notifications** via `ctx.waitUntil()` — Discord (embed + OTP), Telegram (HTML message + OTP)
-8. **Fallback**: On error, forwards raw email to `FALLBACK_EMAIL` if configured
+5. **Dedupe**: `computeDedupeKey()` produces `mid:<message-id>` (or `sha256:<hex>`); a duplicate delivery is skipped without notifying
+6. **Save to D1** via `saveEmail()` — returns the row ID, or `{ status: 'duplicate' }`
+7. **Build summary** with `buildEmailSummary()` — formats as plain text
+8. **Send notifications** via `ctx.waitUntil()` — Discord (embed + OTP), Telegram (HTML message + OTP)
+9. **Fallback**: On error, forwards raw email to `FALLBACK_EMAIL` if configured
 
 ### OTP Detection
 
 `extractOtpCodes(text)` in `src/parser.ts`:
 
-- Matches 4-8 digit codes near keywords (`verification`, `otp`, `code`, `pin`)
+- Two keyword tiers: strong (`verification`, `otp`, `passcode`, `one-time`, `2fa`, ...) accept a 4-8 character code; weak (`code`, `pin`) require at least 6 digits, so years, order numbers and postcodes are not reported
+- Accepts alphanumeric codes (`A1B2C3`) and short alpha-prefixed tokens (`G-482913`); any letter-bearing token needs at least 2 digits
 - Excludes phone numbers (country code prefix, phone/mobile/cell context)
 - Excludes codes embedded in larger numbers
 - Works on both plain text and HTML-extracted text
@@ -53,7 +60,7 @@ email-handler/
 `extractTextFromHtml(html)` in `src/parser.ts`:
 
 - Removes tags (including quoted attributes containing `>`), script/style blocks, and comments
-- Decodes common HTML entities
+- Decodes named (`&amp;`), decimal (`&#39;`) and hex (`&#x27;`) entities in a single pass, so `&amp;lt;` becomes `&lt;` rather than `<`
 
 ### Blocklist
 
@@ -71,15 +78,20 @@ BLOCK_PATTERNS=spam.com,*.spam.com
 
 Parsed at runtime by `getBlockedEmails(env)` and `getBlockPatterns(env)` in `src/filter.ts`.
 
+`isSenderBlocked()` compiles both env vars into one cache entry (a `Set` of exact addresses plus the domain regexes) keyed by the raw env values. Because the key covers `BLOCKED_EMAILS` too, a rotated secret applies on the next invocation instead of waiting for the isolate to be recycled. Patterns are escaped before `*` becomes `.*` and anchored with `^...$`, so `*.spam.com` cannot match `evilspam.com` or `spam.com.evil.com`.
+
 ## Commands
 
 ```bash
 pnpm dev          # Start local dev server (wrangler dev)
-pnpm deploy       # Deploy to Cloudflare Workers
-pnpm deploy-min   # Deploy with minification
+pnpm deploy       # Verify, then deploy to Cloudflare Workers
+pnpm deploy-min   # Verify, then deploy with minification
 pnpm cf-typegen   # Regenerate worker-configuration.d.ts from wrangler.jsonc
 pnpm typecheck    # Run TypeScript type checks
 pnpm test         # Run unit tests (Vitest)
+pnpm format:check # Prettier check for src/ and tests/
+pnpm bundle:check # wrangler deploy --dry-run (bundle validity)
+pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Run TypeScript + Prettier checks
 ```
 
@@ -96,13 +108,15 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `FALLBACK_EMAIL`      | Secret   | Fallback recipient on processing error |
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
+| `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
+| `RAW_BUCKET`          | Binding  | Optional R2 bucket for large raw MIME  |
 
 ## Database
 
-Schema in `schema.sql`:
+Schema in `schema.sql` is **idempotent** (`CREATE TABLE IF NOT EXISTS` + indexes) and never drops data, so it is safe to re-run.
 
 ```sql
-CREATE TABLE emails (
+CREATE TABLE IF NOT EXISTS emails (
     id INTEGER PRIMARY KEY,
     recipient TEXT,
     sender TEXT,
@@ -110,20 +124,73 @@ CREATE TABLE emails (
     body_text TEXT,
     body_html TEXT,
     raw_email TEXT,
+    message_id TEXT,
     received_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_emails_received_at ON emails (received_at);
+CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails (sender);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_emails_message_id ON emails (message_id);
 ```
+
+`reset.sql` is the destructive counterpart (`DROP TABLE emails`) and must only be run manually — never against production by accident.
+
+### Dedupe
+
+`computeDedupeKey(messageId, rawBuffer)` in `src/dedupe.ts` produces the value stored in `message_id`:
+
+- `mid:<lowercase message-id>` when the message has a `Message-ID` header (preferred, survives byte differences)
+- `sha256:<hex>` of the raw MIME when it does not
+
+`saveEmail()` uses `INSERT ... ON CONFLICT(message_id) DO NOTHING` and returns `{ status: 'duplicate' }` when `meta.changes === 0`. `handleEmail()` then returns early without notifying, so an Email Routing retry cannot produce a duplicate row or a duplicate OTP message. The `UNIQUE` index tolerates multiple `NULL`s, so rows written before the column existed stay valid.
+
+Databases created before this column need the one-time migration `migrations/001-add-message-id.sql` before running `schema.sql`.
+
+### Message size limits
+
+| Limit            | Behaviour                                                      |
+| ---------------- | -------------------------------------------------------------- |
+| 10 MB `rawSize`  | Not parsed; forwarded straight to `FALLBACK_EMAIL`.            |
+| 256 KB raw MIME  | `raw_email` stores an explicit `[raw MIME omitted: …]` marker. |
+| 4096 chars       | Telegram message text is truncated before sending.             |
+
+The raw-MIME marker exists so a row is never a silently truncated, unparseable copy of the original email.
+
+### Large message archival (optional R2)
+
+When the optional `RAW_BUCKET` R2 binding is configured, messages over 256 KB are archived instead of discarded:
+
+- `storeRaw()` in `src/email.ts` uploads the bytes to `raw/<sha256>.eml` and stores `[raw MIME archived in R2: raw/<sha256>.eml]` in `raw_email`.
+- If the upload fails, it logs the error and falls back to the marker, so the D1 row is still written.
+- Without the binding, behaviour is unchanged: an explicit marker is stored.
+
+Enable it by uncommenting the `r2_buckets` block in `wrangler.jsonc` and running `wrangler r2 bucket create email-raw`.
+
+### Retention
+
+`wrangler.jsonc` declares a daily cron (`0 3 * * *`) that calls `scheduled()` in `src/index.ts`.
+
+- `parseRetentionDays()` returns `null` for unset, non-integer, zero or negative values, so a bad value never deletes data — retention simply stays off.
+- `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite so it uses the database clock and the same `YYYY-MM-DD HH:MM:SS` text format as `received_at`, keeping the comparison a plain string compare.
+- Cleanup runs inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
 
 ## Error Handling
 
 - Email processing errors log to console and forward to `FALLBACK_EMAIL` if configured
-- Blocked senders are rejected even when parsing fails (best-effort sender extraction from raw headers)
-- Discord webhook failures throw with response body included in error message
+- Blocked senders are rejected even when parsing fails: the envelope sender (`message.from`) is checked first, then a best-effort `From:` header extraction from the raw MIME
+- Fail-closed on blocklist: if the raw stream cannot be read, the envelope sender is still checked before forwarding
+- Notification requests retry up to 3 times on `408`/`425`/`429`/`5xx`, honour `Retry-After`, and abort each attempt after 10s (`src/http.ts`)
+- Notification failures are logged and never fail the email handler; failures throw with the response body included in the error message
+- Oversized messages are never buffered: they are forwarded to the fallback before parsing
+- Duplicate deliveries are logged (`Duplicate email ignored: <key>`) and skipped: no second row, no second notification
 
 ## Type Safety
 
-- `worker-configuration.d.ts` generated from `wrangler.jsonc` via `pnpm cf-typegen`
-- Manually augmented with env var types (`DISCORD_WEBHOOK_URL`, etc.)
+- `worker-configuration.d.ts` generated from `wrangler.jsonc` via `pnpm cf-typegen`; only bindings declared in `wrangler.jsonc` (e.g. `DB`) survive regeneration. `wrangler types` also reads `.dev.vars`, which is gitignored, so on a fresh clone it would drop every secret-derived field
+- `src/env.d.ts` declares the secret-derived env vars (`DISCORD_WEBHOOK_URL`, `FALLBACK_EMAIL`, `TELEGRAM_*`, `BLOCKED_EMAILS`, `BLOCK_PATTERNS`). It merges into the generated `interface Env` through declaration merging, so `pnpm cf-typegen` can be re-run anywhere without breaking `pnpm typecheck`
+- `tsconfig.json` includes both `src/**/*.ts` and `tests/**/*.ts`, so tests are type-checked (Vitest only transpiles, it does not type-check)
+- `noUncheckedIndexedAccess` is on, so `match[1]` / `inserts[0][5]` are `T | undefined` and must be narrowed before use
 - D1 query results typed via `EmailRow` interface
 
 ## Testing Locally

@@ -8,18 +8,20 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 
 ## Features
 
-- **Email parsing**: Parses raw MIME with `postal-mime`, extracts text from HTML, and detects OTP codes.
+- **Email parsing**: Parses raw MIME with `postal-mime`, extracts text from HTML, and detects OTP codes (numeric and alphanumeric, with strong/weak keyword tiers to avoid false positives).
 - **Sender blocklist**: Rejects emails from specific addresses or domain patterns (supports `*` wildcard, configured via env vars).
 - **D1 storage**: Stores full email data (sender, recipient, subject, body text, body HTML, raw MIME) in Cloudflare D1.
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
 - **Telegram notification**: Posts a summary to a Telegram chat via bot API.
+- **Resilient delivery**: Notifications retry on `429`/`5xx` (honouring `Retry-After`) and time out after 10s per attempt.
+- **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; raw MIME over 256 KB is stored as an explicit marker.
 
 ## How It Works
 
 On each incoming email:
 
 1. Raw MIME is parsed; sender is checked against the blocklist — rejected emails get `setReject`.
-2. Text is extracted from HTML body (robust against attributes, script/style, and comments; with entity decoding); OTP codes are detected.
+2. Text is extracted from HTML body (robust against attributes, script/style, and comments; named/decimal/hex entity decoding); OTP codes are detected.
 3. Full email is saved to D1.
 4. A `.txt` summary is built and sent to Discord/Telegram with OTP codes highlighted.
 5. On error, raw email is forwarded to `FALLBACK_EMAIL` if configured.
@@ -36,6 +38,8 @@ On each incoming email:
 | `FALLBACK_EMAIL`      | Fallback recipient address if processing fails          | Yes      |
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
+| `RETENTION_DAYS`      | Delete stored emails older than this many days          | No       |
+| `RAW_BUCKET`          | Optional R2 binding to archive raw MIME over 256 KB     | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
 
@@ -87,6 +91,17 @@ Copy the `database_id` from the output and replace it in `wrangler.jsonc`:
 
 ### 3. Initialize the database schema
 
+`schema.sql` is idempotent (`CREATE TABLE IF NOT EXISTS` plus indexes) and **never drops data**, so it is safe to re-run after an upgrade.
+
+Upgrading a database created before the `message_id` dedupe column? Run the one-time migration first:
+
+```bash
+wrangler d1 execute email-db --local --file=migrations/001-add-message-id.sql
+wrangler d1 execute email-db --remote --file=migrations/001-add-message-id.sql
+```
+
+Fresh databases do not need it — `schema.sql` already creates the column.
+
 For local development:
 
 ```bash
@@ -98,6 +113,8 @@ For production:
 ```bash
 wrangler d1 execute email-db --remote --file=schema.sql
 ```
+
+> To wipe the database, use `reset.sql` — it runs `DROP TABLE emails` and deletes every stored message. Never point `reset.sql` at production by accident.
 
 ### 4. Configure environment variables
 
@@ -141,8 +158,10 @@ pnpm deploy
 
 ## Database Schema
 
+Defined in `schema.sql` (idempotent). `reset.sql` is the destructive counterpart.
+
 ```sql
-CREATE TABLE emails (
+CREATE TABLE IF NOT EXISTS emails (
     id INTEGER PRIMARY KEY,
     recipient TEXT,
     sender TEXT,
@@ -150,9 +169,64 @@ CREATE TABLE emails (
     body_text TEXT,
     body_html TEXT,
     raw_email TEXT,
+    message_id TEXT,
     received_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_emails_received_at ON emails (received_at);
+CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails (sender);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_emails_message_id ON emails (message_id);
 ```
+
+### Dedupe
+
+`computeDedupeKey(messageId, rawBuffer)` in `src/dedupe.ts` produces the value stored in `message_id`:
+
+- `mid:<lowercase message-id>` when the message has a `Message-ID` header (preferred, survives byte differences)
+- `sha256:<hex>` of the raw MIME when it does not
+
+`saveEmail()` uses `INSERT ... ON CONFLICT(message_id) DO NOTHING` and returns `{ status: 'duplicate' }` when `meta.changes === 0`. `handleEmail()` then returns early without notifying, so an Email Routing retry cannot produce a duplicate row or a duplicate OTP message. The `UNIQUE` index tolerates multiple `NULL`s, so rows written before the column existed stay valid.
+
+Databases created before this column need the one-time migration `migrations/001-add-message-id.sql` before running `schema.sql`.
+
+### Message size limits
+
+| Limit                           | Behaviour                                                          |
+| ------------------------------- | ------------------------------------------------------------------ |
+| 10 MB (`rawSize`)               | Message is not parsed; forwarded straight to `FALLBACK_EMAIL`.     |
+| 256 KB raw MIME                 | `raw_email` stores an explicit `[raw MIME omitted: …]` marker.     |
+| 4096 chars (Telegram message)   | Telegram text is truncated before sending.                         |
+
+The marker exists so a row is never a silently truncated, unparseable copy of the original email.
+
+### Large message archival (optional)
+
+Add an R2 binding named `RAW_BUCKET` to keep full-fidelity copies of messages larger than 256 KB:
+
+```jsonc
+"r2_buckets": [
+  { "binding": "RAW_BUCKET", "bucket_name": "email-raw" }
+]
+```
+
+```bash
+wrangler r2 bucket create email-raw
+```
+
+With the binding present, `storeRaw()` uploads the raw bytes to `raw/<sha256>.eml` and D1 stores a pointer (`[raw MIME archived in R2: …]`). If the upload fails, the handler logs it and falls back to the marker, so the row is still written. Without the binding, behaviour is unchanged.
+
+### Notification retries
+
+Discord and Telegram calls retry up to 3 times on `408`/`425`/`429`/`5xx`, honour `Retry-After`, and abort each attempt after 10 seconds (`src/http.ts`). Failures are logged and never fail the email handler.
+
+### Retention
+
+`wrangler.jsonc` declares a daily cron (`0 3 * * *`) that calls `scheduled()` in `src/index.ts`. Cleanup is **off by default**: nothing is deleted unless `RETENTION_DAYS` is set to a positive integer.
+
+- `parseRetentionDays()` returns `null` for unset, non-integer, zero or negative values, so a bad value never deletes data.
+- `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite so it uses the database clock and matches the `received_at` text format.
+- Cleanup runs inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
 
 ## CI
 
@@ -162,10 +236,13 @@ GitHub Actions runs typecheck, Prettier, and tests on push/PR to `main`/`master`
 
 ```bash
 pnpm dev          # Local dev via wrangler
-pnpm deploy       # Deploy to Cloudflare
-pnpm deploy-min   # Deploy with minification
+pnpm deploy       # Verify, then deploy to Cloudflare
+pnpm deploy-min   # Verify, then deploy with minification
 pnpm cf-typegen   # Generate Cloudflare binding types
 pnpm typecheck    # Run TypeScript type checks
 pnpm test         # Run unit tests (Vitest)
+pnpm format:check # Prettier check for src/ and tests/
+pnpm bundle:check # wrangler deploy --dry-run (bundle validity)
+pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Run TypeScript + Prettier checks
 ```
