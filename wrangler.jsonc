@@ -7,7 +7,7 @@
 	// Workers Logs
 	// Docs: https://developers.cloudflare.com/workers/observability/logs/workers-logs/
 	"observability": {
-		"enabled": false,
+		"enabled": true,
 		"head_sampling_rate": 1,
 		"logs": {
 			"enabled": true,
@@ -20,6 +20,12 @@
 			"persist": true,
 			"head_sampling_rate": 1,
 		},
+	},
+
+	// Cron trigger for the retention cleanup in src/index.ts.
+	// The handler no-ops unless RETENTION_DAYS is set, so this is safe by default.
+	"triggers": {
+		"crons": ["0 3 * * *"],
 	},
 
 	// Smart Placement
@@ -37,4 +43,18 @@
 			"database_id": "074a2cf1-4e48-478e-b3f5-5665690d6601",
 		},
 	],
+
+	// Optional R2 bucket for full-fidelity archival of raw MIME over 256 KB.
+	// Without it, oversized raw MIME is stored as an explicit marker in D1.
+	//
+	//   wrangler r2 bucket create email-raw
+	//
+	// Then uncomment this block and run `pnpm cf-typegen`:
+	//
+	// "r2_buckets": [
+	// 	{
+	// 		"binding": "RAW_BUCKET",
+	// 		"bucket_name": "email-raw",
+	// 	},
+	// ],
 }

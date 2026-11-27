@@ -1,0 +1,7 @@
+# Generated Cloudflare types (wrangler types) — 1798 nodes of runtime API noise
+worker-configuration.d.ts
+
+# Build output / graph artifacts
+graphify-out/
+node_modules/
+.wrangler/

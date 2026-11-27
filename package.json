@@ -2,13 +2,16 @@
 	"name": "email-handler",
 	"version": "1.0.0",
 	"scripts": {
-		"deploy": "wrangler deploy",
-		"deploy-min": "wrangler deploy --minify",
+		"deploy": "pnpm verify && wrangler deploy",
+		"deploy-min": "pnpm verify && wrangler deploy --minify",
 		"dev": "wrangler dev",
 		"cf-typegen": "wrangler types",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
-		"precommit": "pnpm typecheck && prettier --check \"src/**/*.ts\""
+		"format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",
+		"bundle:check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
+		"verify": "pnpm typecheck && pnpm format:check && pnpm test && pnpm bundle:check",
+		"precommit": "pnpm typecheck && pnpm format:check"
 	},
 	"dependencies": {
 		"postal-mime": "^4.1.4"
