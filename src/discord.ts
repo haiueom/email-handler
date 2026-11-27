@@ -1,5 +1,11 @@
 type ParsedEmail = Awaited<ReturnType<import('postal-mime').default['parse']>>;
 import { extractOtpCodes } from './parser';
+import { fetchWithRetry } from './http';
+
+/** Discord code fences break if the value contains backticks. */
+function codeSafe(value: string): string {
+	return value.replace(/`/g, "'");
+}
 
 /**
  * Sends an email summary to a Discord webhook as an embed + .txt file attachment.
@@ -8,6 +14,7 @@ export async function sendDiscordNotification(
 	webhookUrl: string,
 	parsedEmail: ParsedEmail,
 	summaryText: string,
+	bodyText: string,
 	storedId: number,
 ): Promise<void> {
 	const fromAddress = parsedEmail.from?.address ?? 'Unknown';
@@ -16,11 +23,10 @@ export async function sendDiscordNotification(
 	const toName = (parsedEmail.to?.[0]?.name || toAddress).substring(0, 200);
 
 	const fields: Record<string, unknown>[] = [
-		{ name: `📤 From: ${fromName}`, value: `\`\`\`${fromAddress}\`\`\``, inline: false },
-		{ name: `📥 To: ${toName}`, value: `\`\`\`${toAddress}\`\`\``, inline: false },
+		{ name: `📤 From: ${fromName}`, value: `\`\`\`${codeSafe(fromAddress)}\`\`\``, inline: false },
+		{ name: `📥 To: ${toName}`, value: `\`\`\`${codeSafe(toAddress)}\`\`\``, inline: false },
 	];
 
-	const bodyText = parsedEmail.text || (parsedEmail.html ? summaryText.match(/BODY\n====\n([\s\S]*)/)?.[1] || '' : '');
 	const otpCodes = extractOtpCodes(bodyText);
 	if (otpCodes.length > 0) {
 		const otpValue = otpCodes.map((code) => `\`${code}\``).join('  ');
@@ -38,7 +44,7 @@ export async function sendDiscordNotification(
 	form.append('payload_json', JSON.stringify({ embeds: [embed] }));
 	form.append('files[0]', new Blob([summaryText], { type: 'text/plain; charset=utf-8' }), `email-${storedId}.txt`);
 
-	const res = await fetch(webhookUrl, { method: 'POST', body: form });
+	const res = await fetchWithRetry(webhookUrl, { method: 'POST', body: form });
 	if (!res.ok) {
 		const body = await res.text().catch(() => '(no body)');
 		throw new Error(`Discord webhook failed: ${res.status} ${res.statusText} — ${body}`);

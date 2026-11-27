@@ -1,60 +1,147 @@
 import type { Address } from 'postal-mime';
 import type { EmailRecord } from './types';
 
+/** Named HTML entities worth decoding in email bodies. */
+const NAMED_ENTITIES: Record<string, string> = {
+	nbsp: ' ',
+	lt: '<',
+	gt: '>',
+	quot: '"',
+	apos: "'",
+	amp: '&',
+};
+
+function fromCodePoint(value: number, fallback: string): string {
+	if (!Number.isFinite(value) || value < 0 || value > 0x10ffff) return fallback;
+	try {
+		return String.fromCodePoint(value);
+	} catch {
+		return fallback;
+	}
+}
+
+/**
+ * Decodes named (`&amp;`), decimal (`&#39;`) and hex (`&#x27;`) HTML entities.
+ * Single pass, so `&amp;lt;` becomes `&lt;` rather than `<`.
+ */
+function decodeEntities(text: string): string {
+	return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z][a-z0-9]*));/gi, (match, hex, dec, name) => {
+		if (hex) return fromCodePoint(Number.parseInt(hex, 16), match);
+		if (dec) return fromCodePoint(Number.parseInt(dec, 10), match);
+		return NAMED_ENTITIES[String(name).toLowerCase()] ?? match;
+	});
+}
+
 /**
  * Strips HTML tags and decodes common entities, returns plain text.
  */
 export function extractTextFromHtml(html: string): string {
-	return (
-		html
-			// Drop script/style blocks entirely so their contents don't leak into output
-			.replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, ' ')
-			.replace(/<style\b[^>]*>[\s\S]*?<\/style[^>]*>/gi, ' ')
-			// Drop HTML comments
-			.replace(/<!--[\s\S]*?-->/g, ' ')
-			// Remove tags, including quoted attributes that may contain '>' characters
-			.replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, ' ')
-			.replace(/&nbsp;/gi, ' ')
-			.replace(/&lt;/gi, '<')
-			.replace(/&gt;/gi, '>')
-			.replace(/&quot;/gi, '"')
-			.replace(/&#39;/gi, "'")
-			.replace(/&amp;/gi, '&')
-			.replace(/\s\s+/g, ' ')
-			.trim()
-	);
+	const withoutMarkup = html
+		// Drop script/style blocks entirely so their contents don't leak into output
+		.replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, ' ')
+		.replace(/<style\b[^>]*>[\s\S]*?<\/style[^>]*>/gi, ' ')
+		// Drop HTML comments
+		.replace(/<!--[\s\S]*?-->/g, ' ')
+		// Remove tags, including quoted attributes that may contain '>' characters
+		.replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, ' ');
+
+	return decodeEntities(withoutMarkup).replace(/\s\s+/g, ' ').trim();
+}
+
+/**
+ * Keywords that make a nearby short code very likely to be an OTP.
+ * A 4-digit code is accepted next to these.
+ */
+const STRONG_KEYWORDS = [
+	'verification',
+	'verify',
+	'otp',
+	'passcode',
+	'one[- ]?time',
+	'2fa',
+	'two[- ]?factor',
+	'authentication code',
+	'security code',
+	'access code',
+	'login code',
+].join('|');
+
+/**
+ * Keywords that are common in ordinary prose ("order code", "zip code").
+ * A code next to these must have at least 6 digits, so years, order numbers and
+ * postal codes are not reported as OTPs.
+ */
+const WEAK_KEYWORDS = 'code|pin';
+
+const KEYWORD_SUFFIX = '[\\s:\\-]*(?:is|are|was)?[\\s:\\-]*';
+
+/**
+ * A candidate token: 4-8 alphanumerics, optionally with a short alpha prefix
+ * (`G-482913`), and it must contain at least one digit.
+ */
+const TOKEN = '(?=[A-Za-z0-9-]{4,8}\\b)(?=[A-Za-z0-9-]*\\d)(?:[A-Za-z]{1,3}-)?[A-Za-z0-9]{4,8}';
+
+interface OtpPattern {
+	regex: RegExp;
+	/** Minimum number of digits required for this keyword tier. */
+	minDigits: number;
+}
+
+function buildOtpPatterns(): OtpPattern[] {
+	return [
+		{ regex: new RegExp(`(?:${STRONG_KEYWORDS})\\s*(?:code|pin)?${KEYWORD_SUFFIX}(${TOKEN})`, 'gi'), minDigits: 4 },
+		{ regex: new RegExp(`(?:${WEAK_KEYWORDS})${KEYWORD_SUFFIX}(${TOKEN})`, 'gi'), minDigits: 6 },
+		{ regex: new RegExp(`(${TOKEN})[\\s:\\-]*(?:is your|is the|${STRONG_KEYWORDS})`, 'gi'), minDigits: 4 },
+		{ regex: new RegExp(`(${TOKEN})[\\s:\\-]*(?:is your|is the|${WEAK_KEYWORDS})`, 'gi'), minDigits: 6 },
+		{ regex: new RegExp(`(?:enter|use|input|type)\\s+(?:code|pin|otp)[\\s:]*(${TOKEN})`, 'gi'), minDigits: 4 },
+	];
+}
+
+function countDigits(token: string): number {
+	return token.replace(/\D/g, '').length;
+}
+
+/** True when the text right before the code looks like a phone number context. */
+function isPhoneContext(before: string): boolean {
+	if (/(?:phone|mobile|cell|call|fax|whatsapp)/i.test(before)) return true;
+	return /\+\s*\d[\d\s-]*$/.test(before);
 }
 
 /**
  * Extracts OTP codes from email text.
- * Matches 4-8 digit codes with OTP context keywords, avoiding phone numbers and addresses.
+ *
+ * Accepts 4-8 character codes (digits, or letters mixed with digits) that sit
+ * next to OTP keywords. Short codes are only accepted beside strong keywords
+ * (`verification`, `otp`, `passcode`, ...) so years and order numbers are not
+ * mistaken for codes.
  */
 export function extractOtpCodes(text: string): string[] {
 	if (!text) return [];
 
-	// OTP context keywords that should appear near the code
-	const otpPatterns = [
-		/(?:verification|verify|confirm|one[- ]?time|otp|code|pin|passcode|security code|access code)[\s:\-]*(?:is|are)?[\s:\-]*\b(\d{4,8})\b/gi,
-		/\b(\d{4,8})\b[\s:\-]*(?:is your|is the|verification|verify|confirm|otp|code|pin)/gi,
-		/(?:enter|use|input|type)[\s]+(?:code|pin|otp)[\s:]*\b(\d{4,8})\b/gi,
-	];
-
 	const codes = new Set<string>();
 
-	for (const pattern of otpPatterns) {
+	for (const { regex, minDigits } of buildOtpPatterns()) {
 		let match: RegExpExecArray | null;
-		while ((match = pattern.exec(text)) !== null) {
+		while ((match = regex.exec(text)) !== null) {
 			const code = match[1];
-			// Exclude patterns that look like phone numbers (with country code prefix)
-			const beforeIndex = Math.max(0, match.index - 10);
-			const before = text.slice(beforeIndex, match.index);
-			// Skip if preceded by + (country code) or looks like phone context
-			if (/\+\d{1,3}[\s-]*$/.test(before)) continue;
-			if (/phone|mobile|cell|call|fax/i.test(before)) continue;
-			// Skip if code is surrounded by other digits (part of larger number)
-			const afterIndex = match.index + match[0].length;
-			const after = text.slice(afterIndex, afterIndex + 5);
-			if (/^\d/.test(after) && !/^\d{1,2}\s/.test(after)) continue;
+			if (!code) continue;
+
+			// Alphanumeric codes ("A1B2C3") are unlikely to be years or order
+			// numbers, so they only need a couple of digits. Pure digit codes must
+			// meet the minimum for their keyword tier.
+			const digits = countDigits(code);
+			if (/[A-Za-z]/.test(code) ? digits < 2 : digits < minDigits) continue;
+
+			// Position of the code inside the match: the keyword may come before
+			// or after it, so the offset is not fixed.
+			const offset = match[0].lastIndexOf(code);
+			const codeStart = match.index + (offset >= 0 ? offset : 0);
+			const codeEnd = codeStart + code.length;
+
+			if (isPhoneContext(text.slice(Math.max(0, codeStart - 12), codeStart))) continue;
+			// Skip codes that are part of a longer number.
+			if (/^\d/.test(text.slice(codeEnd, codeEnd + 4))) continue;
+
 			codes.add(code);
 		}
 	}
