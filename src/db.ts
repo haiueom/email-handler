@@ -44,34 +44,3 @@ export async function saveEmail(
 	}
 	return { status: 'stored', id: result.meta.last_row_id };
 }
-
-/**
- * Parses `RETENTION_DAYS`.
- *
- * Returns `null` when retention is not configured, so the default behaviour is
- * to keep every email. A malformed or non-positive value is also treated as
- * "disabled" rather than deleting everything.
- */
-export function parseRetentionDays(raw: string | undefined): number | null {
-	if (!raw) return null;
-	const days = Number(raw);
-	if (!Number.isInteger(days) || days <= 0) return null;
-	return days;
-}
-
-/**
- * Deletes emails received more than `retentionDays` days ago.
- *
- * The cutoff is computed by SQLite (`datetime('now', ...)`) so it uses the
- * database clock and the same `YYYY-MM-DD HH:MM:SS` format as
- * `received_at`, which keeps the comparison a plain string compare.
- */
-export async function deleteOldEmails(db: D1Database, retentionDays: number): Promise<number> {
-	const result = await db.prepare(`DELETE FROM emails WHERE received_at < datetime('now', ?)`).bind(`-${retentionDays} days`).run();
-
-	if (!result.success) {
-		throw new Error('D1: Failed to delete expired emails');
-	}
-
-	return result.meta.changes ?? 0;
-}

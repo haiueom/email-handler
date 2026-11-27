@@ -38,7 +38,6 @@ On each incoming email:
 | `FALLBACK_EMAIL`      | Fallback recipient address if processing fails          | Yes      |
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
-| `RETENTION_DAYS`      | Delete stored emails older than this many days          | No       |
 | `RAW_BUCKET`          | Optional R2 binding to archive raw MIME over 256 KB     | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
@@ -220,13 +219,11 @@ With the binding present, `storeRaw()` uploads the raw bytes to `raw/<sha256>.em
 
 Discord and Telegram calls retry up to 3 times on `408`/`425`/`429`/`5xx`, honour `Retry-After`, and abort each attempt after 10 seconds (`src/http.ts`). Failures are logged and never fail the email handler.
 
-### Retention
+### Data retention
 
-`wrangler.jsonc` declares a daily cron (`0 3 * * *`) that calls `scheduled()` in `src/index.ts`. Cleanup is **off by default**: nothing is deleted unless `RETENTION_DAYS` is set to a positive integer.
+There is **no automatic deletion**. `wrangler.jsonc` declares no cron triggers, there is no `scheduled()` handler, and stored emails are kept indefinitely until you remove them yourself.
 
-- `parseRetentionDays()` returns `null` for unset, non-integer, zero or negative values, so a bad value never deletes data.
-- `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite so it uses the database clock and matches the `received_at` text format.
-- Cleanup runs inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
+To wipe the table on purpose, run `reset.sql` — that is the only destructive path in the repo, and it is manual.
 
 ## CI
 

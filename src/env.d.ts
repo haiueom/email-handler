@@ -23,8 +23,6 @@ interface Env {
 	BLOCKED_EMAILS?: string;
 	/** Comma-separated domain patterns to block (`*` wildcard). */
 	BLOCK_PATTERNS?: string;
-	/** Delete emails older than this many days. Unset disables retention. */
-	RETENTION_DAYS?: string;
 	/**
 	 * Optional R2 binding for full-fidelity raw MIME.
 	 *

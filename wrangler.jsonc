@@ -22,11 +22,8 @@
 		},
 	},
 
-	// Cron trigger for the retention cleanup in src/index.ts.
-	// The handler no-ops unless RETENTION_DAYS is set, so this is safe by default.
-	"triggers": {
-		"crons": ["0 3 * * *"],
-	},
+	// No cron triggers: nothing is deleted automatically. Emails are kept until
+	// you remove them yourself (see reset.sql for a manual wipe).
 
 	// Smart Placement
 	// Docs: https://developers.cloudflare.com/workers/configuration/smart-placement/

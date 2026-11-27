@@ -108,7 +108,6 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `FALLBACK_EMAIL`      | Secret   | Fallback recipient on processing error |
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
-| `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
 | `RAW_BUCKET`          | Binding  | Optional R2 bucket for large raw MIME  |
 
 ## Database
@@ -167,13 +166,11 @@ When the optional `RAW_BUCKET` R2 binding is configured, messages over 256 KB ar
 
 Enable it by uncommenting the `r2_buckets` block in `wrangler.jsonc` and running `wrangler r2 bucket create email-raw`.
 
-### Retention
+### Data retention
 
-`wrangler.jsonc` declares a daily cron (`0 3 * * *`) that calls `scheduled()` in `src/index.ts`.
+There is **no automatic deletion**. `wrangler.jsonc` declares no cron triggers, there is no `scheduled()` handler, and stored emails are kept indefinitely until you remove them yourself.
 
-- `parseRetentionDays()` returns `null` for unset, non-integer, zero or negative values, so a bad value never deletes data — retention simply stays off.
-- `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite so it uses the database clock and the same `YYYY-MM-DD HH:MM:SS` text format as `received_at`, keeping the comparison a plain string compare.
-- Cleanup runs inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
+To wipe the table on purpose, run `reset.sql` — that is the only destructive path in the repo, and it is manual.
 
 ## Error Handling
 

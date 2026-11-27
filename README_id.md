@@ -38,7 +38,6 @@ Pada setiap email masuk:
 | `FALLBACK_EMAIL`      | Alamat email penerima cadangan jika pemrosesan gagal      | Ya    |
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
-| `RETENTION_DAYS`      | Hapus email tersimpan yang lebih tua dari N hari          | Tidak |
 | `RAW_BUCKET`          | Binding R2 opsional untuk arsip MIME mentah di atas 256 KB | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
@@ -220,13 +219,11 @@ Jika binding ada, `storeRaw()` mengunggah byte mentah ke `raw/<sha256>.eml` dan 
 
 Panggilan Discord dan Telegram mencoba ulang hingga 3 kali pada `408`/`425`/`429`/`5xx`, menghormati `Retry-After`, dan membatalkan tiap percobaan setelah 10 detik (`src/http.ts`). Kegagalan dicatat ke log dan tidak pernah menggagalkan handler email.
 
-### Retensi
+### Retensi data
 
-`wrangler.jsonc` mendeklarasikan cron harian (`0 3 * * *`) yang memanggil `scheduled()` di `src/index.ts`. Pembersihan **mati secara default**: tidak ada yang dihapus kecuali `RETENTION_DAYS` diisi bilangan bulat positif.
+**Tidak ada penghapusan otomatis.** `wrangler.jsonc` tidak mendeklarasikan cron, tidak ada handler `scheduled()`, dan email tersimpan disimpan selamanya sampai kamu hapus sendiri.
 
-- `parseRetentionDays()` mengembalikan `null` untuk nilai kosong, bukan bilangan bulat, nol, atau negatif, sehingga nilai salah tidak pernah menghapus data.
-- `deleteOldEmails(db, days)` menjalankan `DELETE FROM emails WHERE received_at < datetime('now', ?)`. Batas waktu dihitung SQLite sehingga memakai jam database dan cocok dengan format teks `received_at`.
-- Pembersihan berjalan di dalam `ctx.waitUntil()`; kegagalan dicatat ke log dan tidak menggagalkan invocation.
+Untuk menghapus tabel secara sengaja, jalankan `reset.sql` — itu satu-satunya jalur destruktif di repo ini, dan sifatnya manual.
 
 ## CI
 
