@@ -41,7 +41,7 @@
 		},
 	],
 
-	// Optional R2 bucket for full-fidelity archival of raw MIME over 256 KB.
+	// Optional R2 bucket for full-fidelity archival of raw MIME over 1 MB.
 	// Without it, oversized raw MIME is stored as an explicit marker in D1.
 	//
 	//   wrangler r2 bucket create email-raw

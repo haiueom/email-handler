@@ -14,7 +14,7 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 - **Notifikasi Discord**: Mengirimkan ringkasan `.txt` dengan kode OTP ke Discord webhook.
 - **Notifikasi Telegram**: Mengirimkan ringkasan ke chat Telegram via bot API.
 - **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After`) dengan timeout 10 detik per percobaan.
-- **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; MIME mentah di atas 256 KB disimpan sebagai penanda eksplisit.
+- **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; MIME mentah di atas 1 MB disimpan sebagai penanda eksplisit.
 
 ## Cara Kerja
 
@@ -38,7 +38,7 @@ Pada setiap email masuk:
 | `FALLBACK_EMAIL`      | Alamat email penerima cadangan jika pemrosesan gagal      | Ya    |
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
-| `RAW_BUCKET`          | Binding R2 opsional untuk arsip MIME mentah di atas 256 KB | Tidak |
+| `RAW_BUCKET`          | Binding R2 opsional untuk arsip MIME mentah di atas 1 MB | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
 
@@ -194,14 +194,14 @@ Database yang dibuat sebelum kolom ini ada perlu migrasi sekali jalan `migration
 | Batas              | Perilaku                                                           |
 | ------------------ | ------------------------------------------------------------------ |
 | 10 MB (`rawSize`)  | Tidak diurai; langsung diteruskan ke `FALLBACK_EMAIL`.             |
-| 256 KB MIME mentah | `raw_email` menyimpan penanda eksplisit `[raw MIME omitted: …]`.   |
+| 1 MB MIME mentah   | `raw_email` menyimpan penanda eksplisit `[raw MIME omitted: …]`.   |
 | 4096 karakter      | Teks pesan Telegram dipotong sebelum dikirim.                      |
 
 Penanda MIME mentah ada supaya baris tidak pernah menjadi salinan email yang terpotong diam-diam.
 
 ### Arsip pesan besar (opsional)
 
-Tambahkan binding R2 bernama `RAW_BUCKET` untuk menyimpan salinan penuh pesan di atas 256 KB:
+Tambahkan binding R2 bernama `RAW_BUCKET` untuk menyimpan salinan penuh pesan di atas 1 MB:
 
 ```jsonc
 "r2_buckets": [

@@ -188,7 +188,7 @@ describe('handleEmail', () => {
 	it('replaces oversized raw MIME with a marker instead of a truncated copy', async () => {
 		const { db, inserts } = createDb();
 		const { ctx } = createCtx();
-		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(300 * 1024)}`;
+		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(2 * 1024 * 1024)}`;
 		const { message } = createMessage(raw);
 		const env = createEnv(db);
 
@@ -203,7 +203,7 @@ describe('handleEmail', () => {
 	it('archives oversized raw MIME to R2 and stores a pointer', async () => {
 		const { db, inserts } = createDb();
 		const { ctx } = createCtx();
-		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(300 * 1024)}`;
+		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(2 * 1024 * 1024)}`;
 		const { message } = createMessage(raw);
 		const put = vi.fn(async () => undefined);
 		const env = createEnv(db, { RAW_BUCKET: { put } });
@@ -223,7 +223,7 @@ describe('handleEmail', () => {
 	it('falls back to a marker when the R2 upload fails', async () => {
 		const { db, inserts } = createDb();
 		const { ctx } = createCtx();
-		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(300 * 1024)}`;
+		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(2 * 1024 * 1024)}`;
 		const { message } = createMessage(raw);
 		const put = vi.fn(async () => {
 			throw new Error('R2 down');

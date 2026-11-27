@@ -151,14 +151,14 @@ Databases created before this column need the one-time migration `migrations/001
 | Limit            | Behaviour                                                      |
 | ---------------- | -------------------------------------------------------------- |
 | 10 MB `rawSize`  | Not parsed; forwarded straight to `FALLBACK_EMAIL`.            |
-| 256 KB raw MIME  | `raw_email` stores an explicit `[raw MIME omitted: …]` marker. |
+| 1 MB raw MIME    | `raw_email` stores an explicit `[raw MIME omitted: …]` marker. |
 | 4096 chars       | Telegram message text is truncated before sending.             |
 
 The raw-MIME marker exists so a row is never a silently truncated, unparseable copy of the original email.
 
 ### Large message archival (optional R2)
 
-When the optional `RAW_BUCKET` R2 binding is configured, messages over 256 KB are archived instead of discarded:
+When the optional `RAW_BUCKET` R2 binding is configured, messages over 1 MB are archived instead of discarded:
 
 - `storeRaw()` in `src/email.ts` uploads the bytes to `raw/<sha256>.eml` and stores `[raw MIME archived in R2: raw/<sha256>.eml]` in `raw_email`.
 - If the upload fails, it logs the error and falls back to the marker, so the D1 row is still written.

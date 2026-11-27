@@ -14,7 +14,7 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
 - **Telegram notification**: Posts a summary to a Telegram chat via bot API.
 - **Resilient delivery**: Notifications retry on `429`/`5xx` (honouring `Retry-After`) and time out after 10s per attempt.
-- **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; raw MIME over 256 KB is stored as an explicit marker.
+- **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; raw MIME over 1 MB is stored as an explicit marker.
 
 ## How It Works
 
@@ -38,7 +38,7 @@ On each incoming email:
 | `FALLBACK_EMAIL`      | Fallback recipient address if processing fails          | Yes      |
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
-| `RAW_BUCKET`          | Optional R2 binding to archive raw MIME over 256 KB     | No       |
+| `RAW_BUCKET`          | Optional R2 binding to archive raw MIME over 1 MB       | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
 
@@ -194,14 +194,14 @@ Databases created before this column need the one-time migration `migrations/001
 | Limit                           | Behaviour                                                          |
 | ------------------------------- | ------------------------------------------------------------------ |
 | 10 MB (`rawSize`)               | Message is not parsed; forwarded straight to `FALLBACK_EMAIL`.     |
-| 256 KB raw MIME                 | `raw_email` stores an explicit `[raw MIME omitted: …]` marker.     |
+| 1 MB raw MIME                   | `raw_email` stores an explicit `[raw MIME omitted: …]` marker.     |
 | 4096 chars (Telegram message)   | Telegram text is truncated before sending.                         |
 
 The marker exists so a row is never a silently truncated, unparseable copy of the original email.
 
 ### Large message archival (optional)
 
-Add an R2 binding named `RAW_BUCKET` to keep full-fidelity copies of messages larger than 256 KB:
+Add an R2 binding named `RAW_BUCKET` to keep full-fidelity copies of messages larger than 1 MB:
 
 ```jsonc
 "r2_buckets": [

@@ -10,7 +10,7 @@ import type { EmailRecord } from './types';
 /** Refuse to buffer and parse anything larger than this. */
 const MAX_PARSE_BYTES = 10 * 1024 * 1024;
 /** Raw MIME above this size is not persisted; an explicit marker is stored instead. */
-const MAX_STORED_RAW_BYTES = 256 * 1024;
+const MAX_STORED_RAW_BYTES = 1024 * 1024;
 
 export async function handleEmail(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext): Promise<void> {
 	let rawBuffer: ArrayBuffer | undefined;
