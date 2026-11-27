@@ -49,4 +49,24 @@ describe('extractOtpCodes', () => {
 		const text = extractTextFromHtml('<p>Your verification code is <b>654321</b>.</p>');
 		expect(extractOtpCodes(text)).toEqual(['654321']);
 	});
+
+	it('ignores short numbers after weak keywords', () => {
+		expect(extractOtpCodes('Your order code 2024 has shipped.')).toEqual([]);
+		expect(extractOtpCodes('Postal pin 1234 for this address.')).toEqual([]);
+	});
+
+	it('accepts 6-digit codes after weak keywords', () => {
+		expect(extractOtpCodes('Your order code 482913 has shipped.')).toEqual(['482913']);
+	});
+
+	it('extracts alphanumeric codes', () => {
+		expect(extractOtpCodes('Your verification code is A1B2C3.')).toEqual(['A1B2C3']);
+		expect(extractOtpCodes('code: G-482913')).toEqual(['G-482913']);
+	});
+
+	it('decodes numeric and hex entities before scanning', () => {
+		const text = extractTextFromHtml('<p>Your code is &#49;&#50;&#51;&#52;&#53;&#54; &amp; it expires soon.</p>');
+		expect(text).toContain('123456');
+		expect(extractOtpCodes(text)).toEqual(['123456']);
+	});
 });
