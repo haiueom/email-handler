@@ -38,6 +38,7 @@ Pada setiap email masuk:
 | `FALLBACK_EMAIL`      | Alamat email penerima cadangan jika pemrosesan gagal      | Ya    |
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
+| `RETENTION_DAYS`      | Hapus email lebih tua dari N hari (opt-in)                | Tidak |
 | `RAW_BUCKET`          | Binding R2 opsional untuk arsip MIME mentah di atas 1 MB | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
@@ -219,11 +220,19 @@ Jika binding ada, `storeRaw()` mengunggah byte mentah ke `raw/<sha256>.eml` dan 
 
 Panggilan Discord dan Telegram mencoba ulang hingga 3 kali pada `408`/`425`/`429`/`5xx`, menghormati `Retry-After`, dan membatalkan tiap percobaan setelah 10 detik (`src/http.ts`). Kegagalan dicatat ke log dan tidak pernah menggagalkan handler email.
 
-### Retensi data
+### Retensi data (opt-in)
 
-**Tidak ada penghapusan otomatis.** `wrangler.jsonc` tidak mendeklarasikan cron, tidak ada handler `scheduled()`, dan email tersimpan disimpan selamanya sampai kamu hapus sendiri.
+Penghapusan **mati secara default**. `wrangler.jsonc` dikirim dengan blok `triggers` dalam keadaan dikomentari, jadi Cloudflare tidak pernah memanggil `scheduled()` dan email disimpan selamanya.
 
-Untuk menghapus tabel secara sengaja, jalankan `reset.sql` — itu satu-satunya jalur destruktif di repo ini, dan sifatnya manual.
+Kemampuannya tetap ada di kode untuk siapa pun yang membutuhkannya:
+
+- `parseRetentionDays(raw)` di `src/db.ts` mengembalikan `null` untuk nilai kosong, bukan bilangan bulat, nol, atau negatif, sehingga salah ketik mematikan pembersihan alih-alih menghapus semuanya.
+- `deleteOldEmails(db, days)` menjalankan `DELETE FROM emails WHERE received_at < datetime('now', ?)`. Batas waktu dihitung SQLite, jadi memakai jam database dan format teks `YYYY-MM-DD HH:MM:SS` yang sama dengan `received_at`.
+- `scheduled()` di `src/index.ts` membaca `RETENTION_DAYS`, berhenti kalau `null`, dan menjalankan pembersihan di dalam `ctx.waitUntil()`; kegagalan dicatat ke log dan tidak menggagalkan invocation.
+
+Untuk mengaktifkan: buka komentar blok `triggers` di `wrangler.jsonc`, deploy, lalu `wrangler secret put RETENTION_DAYS` (misal `90`). Tanpa cron trigger handler tidak pernah dipanggil, jadi secret saja tidak mengubah apa pun.
+
+Untuk menghapus tabel secara sengaja, jalankan `reset.sql` — itu jalur destruktif lainnya, dan sifatnya manual.
 
 ## CI
 

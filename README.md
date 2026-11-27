@@ -38,6 +38,7 @@ On each incoming email:
 | `FALLBACK_EMAIL`      | Fallback recipient address if processing fails          | Yes      |
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
+| `RETENTION_DAYS`      | Delete stored emails older than this many days (opt-in) | No       |
 | `RAW_BUCKET`          | Optional R2 binding to archive raw MIME over 1 MB       | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
@@ -219,11 +220,19 @@ With the binding present, `storeRaw()` uploads the raw bytes to `raw/<sha256>.em
 
 Discord and Telegram calls retry up to 3 times on `408`/`425`/`429`/`5xx`, honour `Retry-After`, and abort each attempt after 10 seconds (`src/http.ts`). Failures are logged and never fail the email handler.
 
-### Data retention
+### Data retention (opt-in)
 
-There is **no automatic deletion**. `wrangler.jsonc` declares no cron triggers, there is no `scheduled()` handler, and stored emails are kept indefinitely until you remove them yourself.
+Deletion is **off by default**. `wrangler.jsonc` ships with the `triggers` block commented out, so Cloudflare never invokes `scheduled()` and emails are kept indefinitely.
 
-To wipe the table on purpose, run `reset.sql` — that is the only destructive path in the repo, and it is manual.
+The capability is in the code for anyone who wants it:
+
+- `parseRetentionDays(raw)` in `src/db.ts` returns `null` for unset, empty, non-integer, zero or negative values, so a typo disables cleanup instead of deleting everything.
+- `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite, so it uses the database clock and the same `YYYY-MM-DD HH:MM:SS` text format as `received_at`.
+- `scheduled()` in `src/index.ts` reads `RETENTION_DAYS`, skips when it is `null`, and runs the cleanup inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
+
+To enable it: uncomment the `triggers` block in `wrangler.jsonc`, deploy, then `wrangler secret put RETENTION_DAYS` (e.g. `90`). Without a cron trigger the handler is never called, so the secret alone changes nothing.
+
+To wipe the table on purpose, run `reset.sql` — that is the other destructive path, and it is manual.
 
 ## CI
 

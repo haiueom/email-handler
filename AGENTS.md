@@ -108,6 +108,7 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `FALLBACK_EMAIL`      | Secret   | Fallback recipient on processing error |
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
+| `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
 | `RAW_BUCKET`          | Binding  | Optional R2 bucket for large raw MIME  |
 
 ## Database
@@ -166,11 +167,19 @@ When the optional `RAW_BUCKET` R2 binding is configured, messages over 1 MB are 
 
 Enable it by uncommenting the `r2_buckets` block in `wrangler.jsonc` and running `wrangler r2 bucket create email-raw`.
 
-### Data retention
+### Data retention (opt-in)
 
-There is **no automatic deletion**. `wrangler.jsonc` declares no cron triggers, there is no `scheduled()` handler, and stored emails are kept indefinitely until you remove them yourself.
+Deletion is **off by default**. `wrangler.jsonc` ships with the `triggers` block commented out, so Cloudflare never invokes `scheduled()` and emails are kept indefinitely.
 
-To wipe the table on purpose, run `reset.sql` — that is the only destructive path in the repo, and it is manual.
+The capability is in the code for anyone who wants it:
+
+- `parseRetentionDays(raw)` in `src/db.ts` returns `null` for unset, empty, non-integer, zero or negative values, so a typo disables cleanup instead of deleting everything.
+- `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite, so it uses the database clock and the same `YYYY-MM-DD HH:MM:SS` text format as `received_at`.
+- `scheduled()` in `src/index.ts` reads `RETENTION_DAYS`, skips when it is `null`, and runs the cleanup inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
+
+To enable it: uncomment the `triggers` block in `wrangler.jsonc`, deploy, then `wrangler secret put RETENTION_DAYS` (e.g. `90`). Without a cron trigger the handler is never called, so the secret alone changes nothing.
+
+To wipe the table on purpose, run `reset.sql` — that is the other destructive path, and it is manual.
 
 ## Error Handling
 
