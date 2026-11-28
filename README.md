@@ -58,7 +58,7 @@ BLOCK_PATTERNS=spam.com,*.spam.com
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.12+)
 - [pnpm](https://pnpm.io/)
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up)
 - A domain added to Cloudflare (for email routing)

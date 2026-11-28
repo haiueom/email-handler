@@ -58,7 +58,7 @@ BLOCK_PATTERNS=spam.com,*.spam.com
 
 ### Prasyarat
 
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.12+)
 - [pnpm](https://pnpm.io/)
 - Akun [Cloudflare](https://dash.cloudflare.com/sign-up)
 - Domain yang sudah ditambahkan ke Cloudflare (untuk email routing)
