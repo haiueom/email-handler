@@ -109,7 +109,7 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
 | `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
-| `RAW_BUCKET`          | Binding  | R2 bucket (`wmail-raw`) for large raw MIME |
+| `RAW_BUCKET`          | Binding  | R2 bucket (`email-raw`) for large raw MIME |
 
 ## Database
 
@@ -159,7 +159,7 @@ The raw-MIME marker exists so a row is never a silently truncated, unparseable c
 
 ### Large message archival (R2)
 
-`RAW_BUCKET` is a real binding declared in `wrangler.jsonc` under `r2_buckets` (bucket `wmail-raw`), so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`. It is not declared in `src/env.d.ts`.
+`RAW_BUCKET` is a real binding declared in `wrangler.jsonc` under `r2_buckets` (bucket `email-raw`), so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`. It is not declared in `src/env.d.ts`.
 
 Messages over 1 MB are archived instead of discarded:
 

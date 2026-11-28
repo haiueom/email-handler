@@ -57,10 +57,13 @@
 	// Bindings are declared here (not in src/env.d.ts) so `pnpm cf-typegen`
 	// generates `RAW_BUCKET: R2Bucket` from the config itself.
 	// Without this binding, oversized raw MIME is stored as an explicit marker.
+	//
+	//   wrangler r2 bucket create email-raw
+	//
 	"r2_buckets": [
 		{
 			"binding": "RAW_BUCKET",
-			"bucket_name": "wmail-raw",
+			"bucket_name": "email-raw",
 		},
 	],
 }
