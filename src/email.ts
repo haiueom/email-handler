@@ -62,7 +62,9 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
 		}
 
 		if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
-			notifications.push(sendTelegramNotification(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, parsedEmail, bodyText, storedId));
+			notifications.push(
+				sendTelegramNotification(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, parsedEmail, summary, bodyText, storedId),
+			);
 		}
 
 		for (const notification of notifications) {
