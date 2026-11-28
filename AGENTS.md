@@ -44,7 +44,7 @@ email-handler/
 5. **Dedupe**: `computeDedupeKey()` produces `mid:<message-id>` (or `sha256:<hex>`); a duplicate delivery is skipped without notifying
 6. **Save to D1** via `saveEmail()` — returns the row ID, or `{ status: 'duplicate' }`
 7. **Build summary** with `buildEmailSummary()` — formats as plain text
-8. **Send notifications** via `ctx.waitUntil()` — Discord (embed + OTP), Telegram (HTML message + OTP)
+8. **Send notifications** via `ctx.waitUntil()` — Discord (embed + `.txt` attachment), Telegram (`sendDocument` + HTML caption), both with OTP
 9. **Fallback**: On error, forwards raw email to `FALLBACK_EMAIL` if configured
 
 ### OTP Detection
@@ -153,7 +153,7 @@ Databases created before this column need the one-time migration `migrations/001
 | ---------------- | -------------------------------------------------------------- |
 | 10 MB `rawSize`  | Not parsed; forwarded straight to `FALLBACK_EMAIL`.            |
 | 1 MB raw MIME    | `raw_email` stores an explicit `[raw MIME omitted: …]` marker. |
-| 4096 chars       | Telegram message text is truncated before sending.             |
+| 1024 chars       | Telegram caption: text fields are shortened until it fits.     |
 
 The raw-MIME marker exists so a row is never a silently truncated, unparseable copy of the original email.
 

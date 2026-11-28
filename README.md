@@ -14,7 +14,7 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 - **Dedupe**: A stable key (`Message-ID`, or a SHA-256 of the raw MIME when absent) behind a `UNIQUE` index, so an Email Routing retry never creates a second row or a second OTP notification.
 - **R2 archival**: Raw MIME over 1 MB is uploaded to the `email-raw` bucket and D1 keeps a pointer, instead of storing a truncated copy.
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
-- **Telegram notification**: Posts a summary to a Telegram chat via bot API.
+- **Telegram notification**: Uploads the same `.txt` summary as a document, with metadata in an HTML caption (single API call).
 - **Opt-in retention**: Optional daily cleanup driven by `RETENTION_DAYS`; off by default, so nothing is deleted unless you enable it.
 - **Resilient delivery**: Notifications retry on `429`/`5xx` (honouring `Retry-After`) and time out after 10s per attempt.
 - **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; raw MIME over 1 MB is stored as an explicit marker.
@@ -214,7 +214,7 @@ Databases created before this column need the one-time migration `migrations/001
 | ------------------------------- | ------------------------------------------------------------------ |
 | 10 MB (`rawSize`)               | Message is not parsed; forwarded straight to `FALLBACK_EMAIL`.     |
 | 1 MB raw MIME                   | `raw_email` stores an explicit `[raw MIME omitted: …]` marker.     |
-| 4096 chars (Telegram message)   | Telegram text is truncated before sending.                         |
+| 1024 chars (Telegram caption)   | Text fields are shortened until the caption fits; markup is never cut. |
 
 The marker exists so a row is never a silently truncated, unparseable copy of the original email.
 

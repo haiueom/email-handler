@@ -14,7 +14,7 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 - **Dedupe**: Kunci stabil (`Message-ID`, atau SHA-256 dari MIME mentah jika tidak ada) di balik index `UNIQUE`, jadi retry dari Email Routing tidak pernah membuat baris kedua atau notifikasi OTP kedua.
 - **Arsip R2**: MIME mentah di atas 1 MB diunggah ke bucket `email-raw` dan D1 menyimpan penunjuk, bukan salinan yang terpotong.
 - **Notifikasi Discord**: Mengirimkan ringkasan `.txt` dengan kode OTP ke Discord webhook.
-- **Notifikasi Telegram**: Mengirimkan ringkasan ke chat Telegram via bot API.
+- **Notifikasi Telegram**: Mengunggah ringkasan `.txt` yang sama sebagai dokumen, dengan metadata di caption HTML (satu panggilan API).
 - **Retensi opt-in**: Pembersihan harian opsional lewat `RETENTION_DAYS`; mati secara default, jadi tidak ada yang dihapus kecuali kamu mengaktifkannya.
 - **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After`) dengan timeout 10 detik per percobaan.
 - **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; MIME mentah di atas 1 MB disimpan sebagai penanda eksplisit.
@@ -214,7 +214,7 @@ Database yang dibuat sebelum kolom ini ada perlu migrasi sekali jalan `migration
 | ------------------ | ------------------------------------------------------------------ |
 | 10 MB (`rawSize`)  | Tidak diurai; langsung diteruskan ke `FALLBACK_EMAIL`.             |
 | 1 MB MIME mentah   | `raw_email` menyimpan penanda eksplisit `[raw MIME omitted: …]`.   |
-| 4096 karakter      | Teks pesan Telegram dipotong sebelum dikirim.                      |
+| 1024 karakter      | Caption Telegram: field teks diperkecil sampai muat, markup tidak pernah dipotong. |
 
 Penanda MIME mentah ada supaya baris tidak pernah menjadi salinan email yang terpotong diam-diam.
 
