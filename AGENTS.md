@@ -231,20 +231,32 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
     wrangler d1 execute email-db --remote --file=schema.sql
     ```
 
-2. Set secrets:
+    An existing database from before the dedupe column also needs the one-time migration `migrations/001-add-message-id.sql` (see `README.md`).
+
+2. Create the R2 bucket. `wrangler.jsonc` declares an active `RAW_BUCKET` binding, so the bucket must exist:
+
+    ```bash
+    wrangler r2 bucket create email-raw
+    ```
+
+3. Set secrets:
 
     ```bash
     wrangler secret put DISCORD_WEBHOOK_URL
     wrangler secret put FALLBACK_EMAIL
     # Optional:
+    wrangler secret put TELEGRAM_BOT_TOKEN
+    wrangler secret put TELEGRAM_CHAT_ID
     wrangler secret put BLOCKED_EMAILS
     wrangler secret put BLOCK_PATTERNS
+    # Only when retention is enabled (needs a cron trigger too):
+    wrangler secret put RETENTION_DAYS
     ```
 
-3. Deploy:
+4. Deploy. Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys automatically; `pnpm deploy` is only needed for a manual deploy from a local machine:
 
     ```bash
     pnpm deploy
     ```
 
-4. Configure email routing in Cloudflare dashboard to point to this worker.
+5. Configure email routing in Cloudflare dashboard to point to this worker.

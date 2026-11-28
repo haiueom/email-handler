@@ -11,8 +11,11 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 - **Email parsing**: Parses raw MIME with `postal-mime`, extracts text from HTML, and detects OTP codes (numeric and alphanumeric, with strong/weak keyword tiers to avoid false positives).
 - **Sender blocklist**: Rejects emails from specific addresses or domain patterns (supports `*` wildcard, configured via env vars).
 - **D1 storage**: Stores full email data (sender, recipient, subject, body text, body HTML, raw MIME) in Cloudflare D1.
+- **Dedupe**: A stable key (`Message-ID`, or a SHA-256 of the raw MIME when absent) behind a `UNIQUE` index, so an Email Routing retry never creates a second row or a second OTP notification.
+- **R2 archival**: Raw MIME over 1 MB is uploaded to the `email-raw` bucket and D1 keeps a pointer, instead of storing a truncated copy.
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
 - **Telegram notification**: Posts a summary to a Telegram chat via bot API.
+- **Opt-in retention**: Optional daily cleanup driven by `RETENTION_DAYS`; off by default, so nothing is deleted unless you enable it.
 - **Resilient delivery**: Notifications retry on `429`/`5xx` (honouring `Retry-After`) and time out after 10s per attempt.
 - **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; raw MIME over 1 MB is stored as an explicit marker.
 
@@ -20,11 +23,13 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 
 On each incoming email:
 
-1. Raw MIME is parsed; sender is checked against the blocklist — rejected emails get `setReject`.
-2. Text is extracted from HTML body (robust against attributes, script/style, and comments; named/decimal/hex entity decoding); OTP codes are detected.
-3. Full email is saved to D1.
-4. A `.txt` summary is built and sent to Discord/Telegram with OTP codes highlighted.
-5. On error, raw email is forwarded to `FALLBACK_EMAIL` if configured.
+1. Messages over 10 MB are forwarded to `FALLBACK_EMAIL` without being parsed.
+2. Raw MIME is parsed; the sender is checked against the blocklist — first the envelope sender (`message.from`), then the `From:` header. Rejected emails get `setReject`.
+3. Text is extracted from the HTML body (robust against attributes, script/style, and comments; named/decimal/hex entity decoding); OTP codes are detected.
+4. A dedupe key is computed from `Message-ID` (or a SHA-256 of the raw MIME). Raw MIME over 1 MB is uploaded to R2 and replaced with a pointer.
+5. The email is inserted into D1 with `ON CONFLICT DO NOTHING`; a duplicate delivery stops here, with no second notification.
+6. A `.txt` summary is built and sent to Discord/Telegram with OTP codes highlighted.
+7. On error, the blocklist is re-checked (fail-closed) and the raw email is forwarded to `FALLBACK_EMAIL` if configured.
 
 ## Configuration
 
@@ -136,21 +141,34 @@ wrangler secret put TELEGRAM_BOT_TOKEN
 wrangler secret put TELEGRAM_CHAT_ID
 wrangler secret put BLOCKED_EMAILS
 wrangler secret put BLOCK_PATTERNS
+
+# Only when retention is enabled (it also needs a cron trigger):
+wrangler secret put RETENTION_DAYS
 ```
 
-### 5. Local development
+### 5. Create the R2 bucket
+
+`wrangler.jsonc` declares an active `RAW_BUCKET` binding, so the bucket must exist before the Worker can start:
+
+```bash
+wrangler r2 bucket create email-raw
+```
+
+### 6. Local development
 
 ```bash
 pnpm dev
 ```
 
-### 6. Deploy
+### 7. Deploy
+
+Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. To deploy from your machine instead:
 
 ```bash
 pnpm deploy
 ```
 
-### 7. Configure email routing
+### 8. Configure email routing
 
 1. Go to [Cloudflare Dashboard](https://dash.cloudflare.com/) → your domain → **Email** → **Email Routing**.
 2. Enable Email Routing for your domain.
@@ -238,7 +256,9 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
 
 ## CI
 
-GitHub Actions runs typecheck, Prettier, and tests on push/PR to `main`/`master` (see `.github/workflows/ci.yml`).
+GitHub Actions runs typecheck, Prettier, and tests on push/PR to `main`/`master` (see `.github/workflows/ci.yml`). The job runs on Node 22 because `wrangler` 4.x requires Node >= 22.12 and `vitest` 5 requires >= 22.12.
+
+A push to `main` also triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically — no manual `pnpm deploy` needed.
 
 ## Scripts
 

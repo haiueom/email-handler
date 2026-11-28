@@ -11,8 +11,11 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 - **Penguraian email**: Mengurai MIME mentah dengan `postal-mime`, mengekstrak teks dari HTML, dan mendeteksi kode OTP (numerik maupun alfanumerik, dengan tingkatan keyword kuat/lemah agar tidak salah deteksi).
 - **Blocklist pengirim**: Menolak email dari alamat tertentu atau pola domain (mendukung wildcard `*`, dikonfigurasi via env vars).
 - **Penyimpanan D1**: Menyimpan data email lengkap (pengirim, penerima, subjek, body teks, body HTML, MIME mentah) di Cloudflare D1.
+- **Dedupe**: Kunci stabil (`Message-ID`, atau SHA-256 dari MIME mentah jika tidak ada) di balik index `UNIQUE`, jadi retry dari Email Routing tidak pernah membuat baris kedua atau notifikasi OTP kedua.
+- **Arsip R2**: MIME mentah di atas 1 MB diunggah ke bucket `email-raw` dan D1 menyimpan penunjuk, bukan salinan yang terpotong.
 - **Notifikasi Discord**: Mengirimkan ringkasan `.txt` dengan kode OTP ke Discord webhook.
 - **Notifikasi Telegram**: Mengirimkan ringkasan ke chat Telegram via bot API.
+- **Retensi opt-in**: Pembersihan harian opsional lewat `RETENTION_DAYS`; mati secara default, jadi tidak ada yang dihapus kecuali kamu mengaktifkannya.
 - **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After`) dengan timeout 10 detik per percobaan.
 - **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; MIME mentah di atas 1 MB disimpan sebagai penanda eksplisit.
 
@@ -20,11 +23,13 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 
 Pada setiap email masuk:
 
-1. MIME mentah diurai; pengirim dicek terhadap blocklist — email yang diblokir akan di-reject dengan `setReject`.
-2. Teks diekstrak dari body HTML (dengan decoding entity named/decimal/hex); kode OTP dideteksi.
-3. Email lengkap disimpan ke D1.
-4. Ringkasan `.txt` dibuat dan dikirim ke Discord/Telegram dengan kode OTP yang disorot.
-5. Jika terjadi error, email mentah diteruskan ke `FALLBACK_EMAIL` jika dikonfigurasi.
+1. Email di atas 10 MB langsung diteruskan ke `FALLBACK_EMAIL` tanpa di-parse.
+2. MIME mentah diurai; pengirim dicek terhadap blocklist — pertama envelope sender (`message.from`), lalu header `From:`. Email yang diblokir di-reject dengan `setReject`.
+3. Teks diekstrak dari body HTML (dengan decoding entity named/decimal/hex); kode OTP dideteksi.
+4. Kunci dedupe dihitung dari `Message-ID` (atau SHA-256 dari MIME mentah). MIME mentah di atas 1 MB diunggah ke R2 dan diganti dengan penunjuk.
+5. Email dimasukkan ke D1 dengan `ON CONFLICT DO NOTHING`; pengiriman duplikat berhenti di sini, tanpa notifikasi kedua.
+6. Ringkasan `.txt` dibuat dan dikirim ke Discord/Telegram dengan kode OTP yang disorot.
+7. Jika terjadi error, blocklist dicek ulang (fail-closed) dan email mentah diteruskan ke `FALLBACK_EMAIL` jika dikonfigurasi.
 
 ## Konfigurasi
 
@@ -136,21 +141,34 @@ wrangler secret put TELEGRAM_BOT_TOKEN
 wrangler secret put TELEGRAM_CHAT_ID
 wrangler secret put BLOCKED_EMAILS
 wrangler secret put BLOCK_PATTERNS
+
+# Hanya kalau retensi diaktifkan (juga perlu cron trigger):
+wrangler secret put RETENTION_DAYS
 ```
 
-### 5. Development lokal
+### 5. Buat bucket R2
+
+`wrangler.jsonc` mendeklarasikan binding `RAW_BUCKET` yang aktif, jadi bucket harus ada sebelum Worker bisa jalan:
+
+```bash
+wrangler r2 bucket create email-raw
+```
+
+### 6. Development lokal
 
 ```bash
 pnpm dev
 ```
 
-### 6. Deploy
+### 7. Deploy
+
+Push ke `main` memicu integrasi Cloudflare Workers Builds, yang build dan deploy otomatis. Kalau mau deploy dari mesin sendiri:
 
 ```bash
 pnpm deploy
 ```
 
-### 7. Konfigurasi email routing
+### 8. Konfigurasi email routing
 
 1. Buka [Cloudflare Dashboard](https://dash.cloudflare.com/) → domain Anda → **Email** → **Email Routing**.
 2. Aktifkan Email Routing untuk domain Anda.
@@ -238,7 +256,9 @@ Untuk menghapus tabel secara sengaja, jalankan `reset.sql` — itu jalur destruk
 
 ## CI
 
-GitHub Actions menjalankan typecheck, Prettier, dan test pada push/PR ke `main`/`master` (lihat `.github/workflows/ci.yml`).
+GitHub Actions menjalankan typecheck, Prettier, dan test pada push/PR ke `main`/`master` (lihat `.github/workflows/ci.yml`). Job-nya berjalan di Node 22 karena `wrangler` 4.x butuh Node >= 22.12 dan `vitest` 5 juga butuh >= 22.12.
+
+Push ke `main` juga memicu integrasi Cloudflare Workers Builds, yang build dan deploy Worker secara otomatis — tidak perlu `pnpm deploy` manual.
 
 ## Scripts
 
