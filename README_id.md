@@ -39,7 +39,7 @@ Pada setiap email masuk:
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
 | `RETENTION_DAYS`      | Hapus email lebih tua dari N hari (opt-in)                | Tidak |
-| `RAW_BUCKET`          | Binding R2 opsional untuk arsip MIME mentah di atas 1 MB | Tidak |
+| `RAW_BUCKET`          | Binding R2 (`wmail-raw`) untuk arsip MIME mentah di atas 1 MB | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
 
@@ -200,21 +200,17 @@ Database yang dibuat sebelum kolom ini ada perlu migrasi sekali jalan `migration
 
 Penanda MIME mentah ada supaya baris tidak pernah menjadi salinan email yang terpotong diam-diam.
 
-### Arsip pesan besar (opsional)
+### Arsip pesan besar (R2)
 
-Tambahkan binding R2 bernama `RAW_BUCKET` untuk menyimpan salinan penuh pesan di atas 1 MB:
+`RAW_BUCKET` adalah binding sungguhan yang dideklarasikan di `wrangler.jsonc` pada `r2_buckets` (bucket `wmail-raw`), sehingga `pnpm cf-typegen` menghasilkan `RAW_BUCKET: R2Bucket` di `worker-configuration.d.ts`:
 
 ```jsonc
 "r2_buckets": [
-  { "binding": "RAW_BUCKET", "bucket_name": "email-raw" }
+  { "binding": "RAW_BUCKET", "bucket_name": "wmail-raw" }
 ]
 ```
 
-```bash
-wrangler r2 bucket create email-raw
-```
-
-Jika binding ada, `storeRaw()` mengunggah byte mentah ke `raw/<sha256>.eml` dan D1 menyimpan penunjuk (`[raw MIME archived in R2: …]`). Kalau unggahan gagal, error dicatat dan penanda tetap dipakai sehingga baris tetap tersimpan. Tanpa binding, perilakunya tidak berubah.
+`storeRaw()` mengunggah pesan di atas 1 MB ke `raw/<sha256>.eml` dan D1 menyimpan penunjuk (`[raw MIME archived in R2: …]`). Kalau unggahan gagal, error dicatat dan penanda tetap dipakai sehingga baris tetap tersimpan. Tanpa binding (misalnya dev lokal sebelum bucket dibuat), yang disimpan adalah penanda eksplisit.
 
 ### Retry notifikasi
 

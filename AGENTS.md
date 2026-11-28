@@ -109,7 +109,7 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
 | `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
-| `RAW_BUCKET`          | Binding  | Optional R2 bucket for large raw MIME  |
+| `RAW_BUCKET`          | Binding  | R2 bucket (`wmail-raw`) for large raw MIME |
 
 ## Database
 
@@ -157,15 +157,17 @@ Databases created before this column need the one-time migration `migrations/001
 
 The raw-MIME marker exists so a row is never a silently truncated, unparseable copy of the original email.
 
-### Large message archival (optional R2)
+### Large message archival (R2)
 
-When the optional `RAW_BUCKET` R2 binding is configured, messages over 1 MB are archived instead of discarded:
+`RAW_BUCKET` is a real binding declared in `wrangler.jsonc` under `r2_buckets` (bucket `wmail-raw`), so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`. It is not declared in `src/env.d.ts`.
+
+Messages over 1 MB are archived instead of discarded:
 
 - `storeRaw()` in `src/email.ts` uploads the bytes to `raw/<sha256>.eml` and stores `[raw MIME archived in R2: raw/<sha256>.eml]` in `raw_email`.
 - If the upload fails, it logs the error and falls back to the marker, so the D1 row is still written.
-- Without the binding, behaviour is unchanged: an explicit marker is stored.
+- Without the binding (e.g. local dev before `wrangler r2 bucket create`), behaviour is unchanged: an explicit marker is stored.
 
-Enable it by uncommenting the `r2_buckets` block in `wrangler.jsonc` and running `wrangler r2 bucket create email-raw`.
+Rename the bucket by editing the `bucket_name` in `wrangler.jsonc`, then re-run `pnpm cf-typegen`.
 
 ### Data retention (opt-in)
 

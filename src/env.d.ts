@@ -31,11 +31,4 @@ interface Env {
 	 * or non-positive values also disable the cleanup.
 	 */
 	RETENTION_DAYS?: string;
-	/**
-	 * Optional R2 binding for full-fidelity raw MIME.
-	 *
-	 * When present, messages larger than the inline cap are archived to R2 and
-	 * only a pointer is stored in D1. Without it, an explicit marker is stored.
-	 */
-	RAW_BUCKET?: R2Bucket;
 }

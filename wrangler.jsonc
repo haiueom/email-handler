@@ -53,17 +53,14 @@
 		},
 	],
 
-	// Optional R2 bucket for full-fidelity archival of raw MIME over 1 MB.
-	// Without it, oversized raw MIME is stored as an explicit marker in D1.
-	//
-	//   wrangler r2 bucket create email-raw
-	//
-	// Then uncomment this block and run `pnpm cf-typegen`:
-	//
-	// "r2_buckets": [
-	// 	{
-	// 		"binding": "RAW_BUCKET",
-	// 		"bucket_name": "email-raw",
-	// 	},
-	// ],
+	// R2 bucket for full-fidelity archival of raw MIME over 1 MB.
+	// Bindings are declared here (not in src/env.d.ts) so `pnpm cf-typegen`
+	// generates `RAW_BUCKET: R2Bucket` from the config itself.
+	// Without this binding, oversized raw MIME is stored as an explicit marker.
+	"r2_buckets": [
+		{
+			"binding": "RAW_BUCKET",
+			"bucket_name": "wmail-raw",
+		},
+	],
 }

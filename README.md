@@ -39,7 +39,7 @@ On each incoming email:
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
 | `RETENTION_DAYS`      | Delete stored emails older than this many days (opt-in) | No       |
-| `RAW_BUCKET`          | Optional R2 binding to archive raw MIME over 1 MB       | No       |
+| `RAW_BUCKET`          | R2 binding (`wmail-raw`) to archive raw MIME over 1 MB  | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
 
@@ -200,21 +200,17 @@ Databases created before this column need the one-time migration `migrations/001
 
 The marker exists so a row is never a silently truncated, unparseable copy of the original email.
 
-### Large message archival (optional)
+### Large message archival (R2)
 
-Add an R2 binding named `RAW_BUCKET` to keep full-fidelity copies of messages larger than 1 MB:
+`RAW_BUCKET` is a real binding declared in `wrangler.jsonc` under `r2_buckets` (bucket `wmail-raw`), so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`:
 
 ```jsonc
 "r2_buckets": [
-  { "binding": "RAW_BUCKET", "bucket_name": "email-raw" }
+  { "binding": "RAW_BUCKET", "bucket_name": "wmail-raw" }
 ]
 ```
 
-```bash
-wrangler r2 bucket create email-raw
-```
-
-With the binding present, `storeRaw()` uploads the raw bytes to `raw/<sha256>.eml` and D1 stores a pointer (`[raw MIME archived in R2: …]`). If the upload fails, the handler logs it and falls back to the marker, so the row is still written. Without the binding, behaviour is unchanged.
+`storeRaw()` uploads messages larger than 1 MB to `raw/<sha256>.eml` and D1 stores a pointer (`[raw MIME archived in R2: …]`). If the upload fails, the handler logs it and falls back to the marker, so the row is still written. Without the binding (for example local dev before the bucket exists), an explicit marker is stored instead.
 
 ### Notification retries
 
