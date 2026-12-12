@@ -17,8 +17,8 @@ interface Env {
 	TELEGRAM_BOT_TOKEN?: string;
 	/** Telegram chat ID for notifications. Requires TELEGRAM_BOT_TOKEN. */
 	TELEGRAM_CHAT_ID?: string;
-	/** Recipient for raw emails that fail processing. */
-	FALLBACK_EMAIL: string;
+	/** Recipient for raw emails that fail processing. Optional: forwarding is skipped when unset. */
+	FALLBACK_EMAIL?: string;
 	/** Comma-separated exact sender addresses to block. */
 	BLOCKED_EMAILS?: string;
 	/** Comma-separated domain patterns to block (`*` wildcard). */

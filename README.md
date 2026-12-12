@@ -11,22 +11,23 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 - **Email parsing**: Parses raw MIME with `postal-mime`, extracts text from HTML, and detects OTP codes (numeric and alphanumeric, with strong/weak keyword tiers to avoid false positives).
 - **Sender blocklist**: Rejects emails from specific addresses or domain patterns (supports `*` wildcard, configured via env vars).
 - **D1 storage**: Stores full email data (sender, recipient, subject, body text, body HTML, raw MIME) in Cloudflare D1.
-- **Dedupe**: A stable key (`Message-ID`, or a SHA-256 of the raw MIME when absent) behind a `UNIQUE` index, so an Email Routing retry never creates a second row or a second OTP notification.
-- **R2 archival**: Raw MIME over 1 MB is uploaded to the `email-raw` bucket and D1 keeps a pointer, instead of storing a truncated copy.
+- **Dedupe**: A stable key (`Message-ID`, or a SHA-256 of the raw MIME when absent) scoped to the recipient and behind a `UNIQUE` index, so an Email Routing retry never creates a second row or a second OTP notification.
+- **R2 archival**: Raw MIME or HTML over 256 KB is uploaded to the `email-raw` bucket and D1 keeps a pointer, instead of storing a truncated copy.
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
 - **Telegram notification**: Uploads the same `.txt` summary as a document, with metadata in an HTML caption (single API call).
 - **Opt-in retention**: Optional daily cleanup driven by `RETENTION_DAYS`; off by default, so nothing is deleted unless you enable it.
 - **Resilient delivery**: Notifications retry on `429`/`5xx` (honouring `Retry-After`) and time out after 10s per attempt.
-- **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; raw MIME over 1 MB is stored as an explicit marker.
+- **Bounded processing**: Messages over 10 MB are forwarded to the fallback instead of parsed; fields over 256 KB are archived or clamped instead of blowing D1's row limit.
 
 ## How It Works
 
 On each incoming email:
 
 1. Messages over 10 MB are forwarded to `FALLBACK_EMAIL` without being parsed.
-2. Raw MIME is parsed; the sender is checked against the blocklist — first the envelope sender (`message.from`), then the `From:` header. Rejected emails get `setReject`.
+2. The envelope sender is checked against the blocklist before the body is read; after parsing the `From:` header is checked too. Rejected emails get `setReject`.
 3. Text is extracted from the HTML body (robust against attributes, script/style, and comments; named/decimal/hex entity decoding); OTP codes are detected.
-4. A dedupe key is computed from `Message-ID` (or a SHA-256 of the raw MIME). Raw MIME over 1 MB is uploaded to R2 and replaced with a pointer.
+4. A dedupe key is computed from the recipient plus `Message-ID` (or a SHA-256 of the raw MIME). A duplicate delivery stops here, before any R2 upload.
+5. Raw MIME over 256 KB, and oversized HTML, are uploaded to R2 and replaced with pointers.
 5. The email is inserted into D1 with `ON CONFLICT DO NOTHING`; a duplicate delivery stops here, with no second notification.
 6. A `.txt` summary is built and sent to Discord/Telegram with OTP codes highlighted.
 7. On error, the blocklist is re-checked (fail-closed) and the raw email is forwarded to `FALLBACK_EMAIL` if configured.
@@ -199,24 +200,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_emails_message_id ON emails (message_id);
 
 ### Dedupe
 
-`computeDedupeKey(messageId, rawBuffer)` in `src/dedupe.ts` produces the value stored in `message_id`:
+`computeDedupeKey(messageId, rawBuffer, recipient)` in `src/dedupe.ts` produces the value stored in `message_id`:
 
-- `mid:<lowercase message-id>` when the message has a `Message-ID` header (preferred, survives byte differences)
-- `sha256:<hex>` of the raw MIME when it does not
+- `mid:<recipient>:<lowercase message-id>` when the message has a `Message-ID` header (preferred, survives byte differences)
+- `sha256:<recipient>:<hex>` of the raw MIME when it does not
 
-`saveEmail()` uses `INSERT ... ON CONFLICT(message_id) DO NOTHING` and returns `{ status: 'duplicate' }` when `meta.changes === 0`. `handleEmail()` then returns early without notifying, so an Email Routing retry cannot produce a duplicate row or a duplicate OTP message. The `UNIQUE` index tolerates multiple `NULL`s, so rows written before the column existed stay valid.
+The recipient scope matters: one mailing delivered to two routed inboxes carries the same `Message-ID`, and that second copy is a separate email, not a retry.
+
+`handleEmail()` first calls `emailExists()` so a retry is skipped before the raw MIME is uploaded to R2. `saveEmail()` still uses `INSERT ... ON CONFLICT(message_id) DO NOTHING` and returns `{ status: 'duplicate' }` when `meta.changes === 0`, which covers the race between the check and the insert. The `UNIQUE` index tolerates multiple `NULL`s, so rows written before the column existed stay valid.
 
 Databases created before this column need the one-time migration `migrations/001-add-message-id.sql` before running `schema.sql`.
 
 ### Message size limits
 
-| Limit                           | Behaviour                                                          |
-| ------------------------------- | ------------------------------------------------------------------ |
-| 10 MB (`rawSize`)               | Message is not parsed; forwarded straight to `FALLBACK_EMAIL`.     |
-| 1 MB raw MIME                   | `raw_email` stores an explicit `[raw MIME omitted: …]` marker.     |
-| 1024 chars (Telegram caption)   | Text fields are shortened until the caption fits; markup is never cut. |
+| Limit                          | Behaviour                                                             |
+| ------------------------------ | --------------------------------------------------------------------- |
+| 10 MB (`rawSize`)              | Message is not parsed; forwarded straight to `FALLBACK_EMAIL`.        |
+| 256 KB per stored field        | `raw_email` / `body_html` go to R2 with a pointer; `body_text` is clamped. |
+| 512 K chars HTML (extract)     | Only the head is converted to text; bounds the tag regex.             |
+| 200 K chars (summary)          | The `.txt` attachment is truncated with an explicit marker.           |
+| 1024 chars (Telegram caption)  | Text fields are shortened until the caption fits; markup is never cut. |
 
-The marker exists so a row is never a silently truncated, unparseable copy of the original email.
+The inline cap keeps a row under D1's 1 MB row limit; the marker means a field is never a silently truncated, unparseable copy.
 
 ### Large message archival (R2)
 
@@ -234,11 +239,13 @@ Create the bucket once per account:
 wrangler r2 bucket create email-raw
 ```
 
-`storeRaw()` uploads messages larger than 1 MB to `raw/<sha256>.eml` and D1 stores a pointer (`[raw MIME archived in R2: …]`). If the upload fails, the handler logs it and falls back to the marker, so the row is still written. Without the binding (for example local dev before the bucket exists), an explicit marker is stored instead.
+`storeRaw()` uploads a large or non-UTF-8 raw MIME to `raw/<sha256>.eml` and D1 stores a pointer (`[raw MIME archived in R2: …]`). `storeField()` does the same for oversized `body_html` (`html/<sha256>.html`). Binary MIME is never decoded inline. If the upload fails, the handler logs it and falls back to the marker, so the row is still written. Without the binding (for example local dev before the bucket exists), an explicit marker is stored instead.
+
+Oversized `body_text` is clamped with an explicit marker rather than archived: it is the searchable column. The 256 KB per-field cap keeps the whole row under D1's 1 MB limit, so a big newsletter no longer fails the INSERT.
 
 ### Notification retries
 
-Discord and Telegram calls retry up to 3 times on `408`/`425`/`429`/`5xx`, honour `Retry-After`, and abort each attempt after 10 seconds (`src/http.ts`). Failures are logged and never fail the email handler.
+Discord and Telegram calls retry up to 3 times on `408`/`425`/`429`/`5xx`, honour `Retry-After` clamped to 8 seconds, and abort each attempt after 10 seconds (`src/http.ts`). Failures are logged and never fail the email handler.
 
 ### Data retention (opt-in)
 
@@ -249,6 +256,7 @@ The capability is in the code for anyone who wants it:
 - `parseRetentionDays(raw)` in `src/db.ts` returns `null` for unset, empty, non-integer, zero or negative values, so a typo disables cleanup instead of deleting everything.
 - `deleteOldEmails(db, days)` runs `DELETE FROM emails WHERE received_at < datetime('now', ?)`. The cutoff is computed by SQLite, so it uses the database clock and the same `YYYY-MM-DD HH:MM:SS` text format as `received_at`.
 - `scheduled()` in `src/index.ts` reads `RETENTION_DAYS`, skips when it is `null`, and runs the cleanup inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
+- Expired rows are selected first (`listArchivedRawKeys()`), then deleted, then the R2 blobs they pointed at are removed too, in batches of 1000 keys.
 
 To enable it: uncomment the `triggers` block in `wrangler.jsonc`, deploy, then `wrangler secret put RETENTION_DAYS` (e.g. `90`). Without a cron trigger the handler is never called, so the secret alone changes nothing.
 

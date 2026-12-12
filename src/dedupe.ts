@@ -10,9 +10,13 @@ export async function sha256Hex(data: ArrayBuffer): Promise<string> {
  * Prefers the RFC 5322 `Message-ID` so the same message keeps the same key even
  * when the raw bytes differ. Messages without one fall back to a content hash,
  * which still deduplicates a byte-identical retry.
+ *
+ * Scoped to the recipient: the same mailing delivered to two inboxes carries one
+ * `Message-ID`, and dropping the second copy would be a lost email, not a retry.
  */
-export async function computeDedupeKey(messageId: string | undefined, rawBuffer: ArrayBuffer): Promise<string> {
+export async function computeDedupeKey(messageId: string | undefined, rawBuffer: ArrayBuffer, recipient?: string): Promise<string> {
+	const scope = recipient?.trim().toLowerCase() || 'unknown';
 	const normalized = messageId?.trim().replace(/^<|>$/g, '').toLowerCase();
-	if (normalized) return `mid:${normalized}`;
-	return `sha256:${await sha256Hex(rawBuffer)}`;
+	if (normalized) return `mid:${scope}:${normalized}`;
+	return `sha256:${scope}:${await sha256Hex(rawBuffer)}`;
 }

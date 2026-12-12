@@ -1,7 +1,7 @@
 import PostalMime from 'postal-mime';
 import { isSenderBlocked } from './filter';
 import { extractTextFromHtml, buildEmailSummary } from './parser';
-import { saveEmail } from './db';
+import { emailExists, saveEmail } from './db';
 import { computeDedupeKey, sha256Hex } from './dedupe';
 import { sendDiscordNotification } from './discord';
 import { sendTelegramNotification } from './telegram';
@@ -9,13 +9,21 @@ import type { EmailRecord } from './types';
 
 /** Refuse to buffer and parse anything larger than this. */
 const MAX_PARSE_BYTES = 10 * 1024 * 1024;
-/** Raw MIME above this size is not persisted; an explicit marker is stored instead. */
-const MAX_STORED_RAW_BYTES = 1024 * 1024;
+/** Fields larger than this are archived to R2 (or replaced by a marker). */
+const MAX_INLINE_FIELD_BYTES = 256 * 1024;
 
 export async function handleEmail(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext): Promise<void> {
 	let rawBuffer: ArrayBuffer | undefined;
 
 	try {
+		// The envelope sender is known before the body is read, so a blocked sender
+		// costs no buffering and no parsing.
+		const envelopeSender = message.from?.toLowerCase();
+		if (envelopeSender && isSenderBlocked(envelopeSender, env)) {
+			rejectBlocked(message, envelopeSender);
+			return;
+		}
+
 		if (message.rawSize > MAX_PARSE_BYTES) {
 			console.warn(`Email skipped: ${message.rawSize} bytes exceeds the ${MAX_PARSE_BYTES} byte processing cap.`);
 			await forwardToFallback(message, env);
@@ -25,24 +33,33 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
 		rawBuffer = await new Response(message.raw).arrayBuffer();
 		const parsedEmail = await new PostalMime().parse(rawBuffer);
 
-		// Check the envelope sender first: the MTA sets it, so a forged `From:` header
-		// cannot bypass the blocklist.
+		// Also check the `From:` header: it can differ from the envelope sender, and
+		// the MTA sets the envelope, so the header cannot bypass the blocklist.
 		const headerSender = parsedEmail.from?.address?.toLowerCase();
-		const blockedSender = [message.from?.toLowerCase(), headerSender].find((sender) => sender && isSenderBlocked(sender, env));
-
-		if (blockedSender) {
-			rejectBlocked(message, blockedSender);
+		if (headerSender && isSenderBlocked(headerSender, env)) {
+			rejectBlocked(message, headerSender);
 			return;
 		}
 
 		const bodyText = parsedEmail.text || extractTextFromHtml(parsedEmail.html ?? '');
 
 		// Email Routing can retry delivery; a stable key turns the retry into a no-op
-		// instead of a duplicate row plus a duplicate OTP notification.
-		const dedupeKey = await computeDedupeKey(parsedEmail.messageId, rawBuffer);
+		// instead of a duplicate row plus a duplicate OTP notification. The key is
+		// scoped to the recipient: one mailing delivered to two inboxes is not a
+		// duplicate.
+		const dedupeKey = await computeDedupeKey(parsedEmail.messageId, rawBuffer, message.to);
+
+		// Checked before archiving so a retry does not re-upload the raw MIME to R2.
+		if (await emailExists(env.DB, dedupeKey)) {
+			console.info(`Duplicate email ignored: ${dedupeKey}`);
+			return;
+		}
+
 		const emailData: Omit<EmailRecord, 'id'> = {
 			...parsedEmail,
-			raw: await storeRaw(env, rawBuffer, message.rawSize),
+			text: clampText(bodyText),
+			html: await storeField(env, parsedEmail.html ?? '', 'html', '.html', 'text/html; charset=utf-8', 'body HTML'),
+			raw: await storeRaw(env, rawBuffer),
 		};
 
 		const stored = await saveEmail(env.DB, emailData, bodyText, dedupeKey);
@@ -106,34 +123,75 @@ async function forwardToFallback(message: ForwardableEmailMessage, env: Env): Pr
 }
 
 /**
+ * Uploads a blob to R2 when the binding exists.
+ *
+ * Returns the key on success, `undefined` when there is no binding or the upload
+ * failed, so callers can fall back to an explicit marker.
+ */
+async function archiveToR2(env: Env, bytes: ArrayBuffer | ArrayBufferView, key: string, contentType: string): Promise<string | undefined> {
+	if (!env.RAW_BUCKET) return undefined;
+
+	try {
+		await env.RAW_BUCKET.put(key, bytes, { httpMetadata: { contentType } });
+		console.info(`Archived to R2: ${key}`);
+		return key;
+	} catch (error) {
+		console.error('Failed to archive to R2:', error);
+		return undefined;
+	}
+}
+
+/**
  * Produces the value stored in the `raw_email` column.
  *
- * Small messages are decoded inline. Larger ones are archived to R2 when the
- * optional `RAW_BUCKET` binding exists, and D1 keeps only a pointer. Without the
- * binding (or if the upload fails) an explicit marker is stored, so a row is
- * never a silently truncated, unparseable copy of the message.
+ * Inline only when the message is small *and* valid UTF-8; a binary MIME body
+ * would otherwise decode to replacement characters and could never be parsed
+ * back. Larger or binary messages go to R2, or get an explicit marker.
  */
-async function storeRaw(env: Env, rawBuffer: ArrayBuffer, rawSize: number): Promise<string> {
-	if (rawBuffer.byteLength <= MAX_STORED_RAW_BYTES) {
-		return new TextDecoder('utf-8', { fatal: false, ignoreBOM: false }).decode(rawBuffer);
-	}
+async function storeRaw(env: Env, rawBuffer: ArrayBuffer): Promise<string> {
+	const size = rawBuffer.byteLength;
 
-	if (env.RAW_BUCKET) {
+	if (size <= MAX_INLINE_FIELD_BYTES) {
 		try {
-			const key = `raw/${await sha256Hex(rawBuffer)}.eml`;
-			await env.RAW_BUCKET.put(key, rawBuffer, {
-				httpMetadata: { contentType: 'message/rfc822' },
-				customMetadata: { size: String(rawSize) },
-			});
-			console.info(`Raw MIME archived to R2: ${key} (${rawSize} bytes).`);
-			return `[raw MIME archived in R2: ${key}]`;
-		} catch (error) {
-			console.error('Failed to archive raw MIME to R2:', error);
+			return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBuffer);
+		} catch {
+			// Binary payload: archive or mark it below instead of storing mojibake.
 		}
 	}
 
-	console.warn(`Raw MIME omitted from storage: ${rawSize} bytes exceeds the ${MAX_STORED_RAW_BYTES} byte cap.`);
-	return `[raw MIME omitted: ${rawSize} bytes exceeds the ${MAX_STORED_RAW_BYTES} byte storage cap]`;
+	const key = await archiveToR2(env, rawBuffer, `raw/${await sha256Hex(rawBuffer)}.eml`, 'message/rfc822');
+	if (key) return `[raw MIME archived in R2: ${key}]`;
+
+	const marker = `[raw MIME omitted: ${size} bytes exceeds the ${MAX_INLINE_FIELD_BYTES} byte inline cap]`;
+	console.warn(marker);
+	return marker;
+}
+
+/** Same idea as `storeRaw`, for an oversized field such as `body_html`. */
+async function storeField(env: Env, value: string, kind: string, ext: string, contentType: string, label: string): Promise<string> {
+	const bytes = new TextEncoder().encode(value);
+	if (bytes.byteLength <= MAX_INLINE_FIELD_BYTES) return value;
+
+	const key = await archiveToR2(env, bytes, `${kind}/${await sha256Hex(bytes.buffer as ArrayBuffer)}${ext}`, contentType);
+	if (key) return `[${label} archived in R2: ${key}]`;
+
+	return `[${label} omitted: ${bytes.byteLength} bytes exceeds the ${MAX_INLINE_FIELD_BYTES} byte inline cap]`;
+}
+
+/**
+ * Keeps `body_text` under the inline cap.
+ *
+ * D1 rejects a row over 1 MB, and these columns are the searchable content, so a
+ * huge plain-text body is truncated with an explicit marker instead of losing
+ * the whole INSERT.
+ */
+function clampText(value: string): string {
+	const bytes = new TextEncoder().encode(value);
+	if (bytes.byteLength <= MAX_INLINE_FIELD_BYTES) return value;
+
+	const note = `\n…[truncated ${bytes.byteLength} bytes]`;
+	const head = new TextDecoder('utf-8').decode(bytes.slice(0, MAX_INLINE_FIELD_BYTES - note.length));
+	return head + note;
 }
 
 /** Reads the `From:` header straight from the raw message. */

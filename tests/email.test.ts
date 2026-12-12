@@ -12,8 +12,8 @@ const RAW_EMAIL = [
 	'Your verification code is 123456.',
 ].join('\r\n');
 
-function createMessage(raw: string | ReadableStream<Uint8Array>, options: { from?: string; rawSize?: number } = {}) {
-	const bytes = typeof raw === 'string' ? new TextEncoder().encode(raw) : undefined;
+function createMessage(raw: string | Uint8Array | ReadableStream<Uint8Array>, options: { from?: string; rawSize?: number } = {}) {
+	const bytes = typeof raw === 'string' ? new TextEncoder().encode(raw) : raw instanceof Uint8Array ? raw : undefined;
 	const reject = vi.fn();
 	const forward = vi.fn(async () => undefined);
 	const message = {
@@ -29,11 +29,12 @@ function createMessage(raw: string | ReadableStream<Uint8Array>, options: { from
 	return { message, reject, forward };
 }
 
-function createDb(result: { success?: boolean; lastRowId?: number; changes?: number } = {}) {
+function createDb(result: { success?: boolean; lastRowId?: number; changes?: number; exists?: boolean } = {}) {
 	const inserts: unknown[][] = [];
 	const db = {
 		prepare: () => ({
 			bind: (...args: unknown[]) => ({
+				first: async () => (result.exists ? { 1: 1 } : null),
 				run: async () => {
 					inserts.push(args);
 					return {
@@ -107,7 +108,7 @@ describe('handleEmail', () => {
 			expect.stringContaining('verification code is 123456'),
 			'',
 			expect.stringContaining('Message-ID: <abc@example.com>'),
-			'mid:abc@example.com',
+			'mid:inbox@example.com:abc@example.com',
 		]);
 
 		expect(pending).toHaveLength(2);
@@ -235,7 +236,50 @@ describe('handleEmail', () => {
 		expect(put).toHaveBeenCalledTimes(1);
 		expect(inserts).toHaveLength(1);
 		expect(inserts[0]![5]).toMatch(/^\[raw MIME omitted: \d+ bytes/);
-		expect(console.error).toHaveBeenCalledWith('Failed to archive raw MIME to R2:', expect.any(Error));
+		expect(console.error).toHaveBeenCalledWith('Failed to archive to R2:', expect.any(Error));
+	});
+
+	it('archives an oversized body_html and clamps the oversized body text', async () => {
+		const { db, inserts } = createDb();
+		const { ctx } = createCtx();
+		const html = `<p>${'A'.repeat(400 * 1024)}</p>`;
+		const raw = [
+			'From: Alice <alice@example.com>',
+			'To: Bob <bob@example.com>',
+			'Subject: Big',
+			'MIME-Version: 1.0',
+			'Content-Type: text/html; charset=utf-8',
+			'',
+			html,
+		].join('\r\n');
+		const { message } = createMessage(raw);
+		const put = vi.fn(async () => undefined);
+		const env = createEnv(db, { RAW_BUCKET: { put } });
+
+		await handleEmail(message, env, ctx);
+
+		// Both the raw MIME and the HTML exceed the inline cap.
+		expect(put).toHaveBeenCalledTimes(2);
+		const keys = put.mock.calls.map((call) => String((call as unknown[])[0]));
+		expect(keys).toContainEqual(expect.stringMatching(/^raw\/[0-9a-f]{64}\.eml$/));
+		expect(keys).toContainEqual(expect.stringMatching(/^html\/[0-9a-f]{64}\.html$/));
+
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]![4]).toMatch(/^\[body HTML archived in R2: html\/[0-9a-f]{64}\.html\]$/);
+		expect(inserts[0]![3]).toMatch(/…\[truncated \d+ bytes\]$/);
+	});
+
+	it('does not store a lossy copy of binary MIME inline', async () => {
+		const { db, inserts } = createDb();
+		const { ctx } = createCtx();
+		const bytes = new Uint8Array([...new TextEncoder().encode(RAW_EMAIL), 0xff, 0xfe]);
+		const { message } = createMessage(bytes);
+		const env = createEnv(db);
+
+		await handleEmail(message, env, ctx);
+
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]![5]).toMatch(/^\[raw MIME omitted: \d+ bytes/);
 	});
 
 	it('forwards to the fallback when D1 rejects the insert', async () => {
@@ -249,7 +293,25 @@ describe('handleEmail', () => {
 		expect(forward).toHaveBeenCalledWith('fallback@example.com');
 	});
 
-	it('ignores a duplicate delivery without notifying', async () => {
+	it('ignores a duplicate delivery without saving, archiving, or notifying', async () => {
+		const { db, inserts } = createDb({ exists: true });
+		const { ctx, pending } = createCtx();
+		const raw = `${RAW_EMAIL}\r\n${'A'.repeat(2 * 1024 * 1024)}`;
+		const { message, reject, forward } = createMessage(raw);
+		const put = vi.fn(async () => undefined);
+		const env = createEnv(db, { DISCORD_WEBHOOK_URL: 'https://discord.example/webhook', RAW_BUCKET: { put } });
+
+		await handleEmail(message, env, ctx);
+
+		expect(reject).not.toHaveBeenCalled();
+		expect(forward).not.toHaveBeenCalled();
+		expect(inserts).toHaveLength(0);
+		expect(put).not.toHaveBeenCalled();
+		expect(pending).toHaveLength(0);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('ignores a duplicate reported by the insert conflict', async () => {
 		const { db, inserts } = createDb({ changes: 0 });
 		const { ctx, pending } = createCtx();
 		const { message, reject, forward } = createMessage(RAW_EMAIL);
@@ -274,7 +336,7 @@ describe('handleEmail', () => {
 		await handleEmail(message, env, ctx);
 
 		expect(inserts).toHaveLength(1);
-		expect(inserts[0]![6]).toMatch(/^sha256:[0-9a-f]{64}$/);
+		expect(inserts[0]![6]).toMatch(/^sha256:inbox@example\.com:[0-9a-f]{64}$/);
 	});
 
 	it('saves without notifying when no channel is configured', async () => {

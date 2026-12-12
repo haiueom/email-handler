@@ -19,6 +19,8 @@ describe('parseRetryAfter', () => {
 
 	it('ignores invalid values', () => {
 		expect(parseRetryAfter(null)).toBeUndefined();
+		expect(parseRetryAfter('')).toBeUndefined();
+		expect(parseRetryAfter('   ')).toBeUndefined();
 		expect(parseRetryAfter('soon')).toBeUndefined();
 	});
 });

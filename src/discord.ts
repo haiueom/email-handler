@@ -27,10 +27,12 @@ export async function sendDiscordNotification(
 		{ name: `📥 To: ${toName}`, value: `\`\`\`${codeSafe(toAddress)}\`\`\``, inline: false },
 	];
 
-	const otpCodes = extractOtpCodes(bodyText);
+	// Discord caps a field value at 1024 characters; a body full of numbers must
+	// not push the embed over the limit and lose the whole notification.
+	const otpCodes = extractOtpCodes(bodyText).slice(0, 10);
 	if (otpCodes.length > 0) {
 		const otpValue = otpCodes.map((code) => `\`${code}\``).join('  ');
-		fields.push({ name: '🔐 OTP Code', value: otpValue, inline: false });
+		fields.push({ name: '🔐 OTP Code', value: otpValue.slice(0, 1000), inline: false });
 	}
 
 	const embed: Record<string, unknown> = {

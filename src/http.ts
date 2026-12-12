@@ -22,7 +22,7 @@ function backoff(attempt: number, baseDelayMs: number, maxDelayMs: number): numb
 
 /** Reads `Retry-After` (seconds or HTTP date) and returns milliseconds. */
 export function parseRetryAfter(value: string | null): number | undefined {
-	if (!value) return undefined;
+	if (!value?.trim()) return undefined;
 	const seconds = Number(value);
 	if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
 	const date = Date.parse(value);
@@ -48,7 +48,9 @@ export async function fetchWithRetry(url: string, init: RequestInit, options: Re
 
 			const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
 			await response.body?.cancel().catch(() => undefined);
-			await sleep(retryAfter ?? backoff(attempt, baseDelayMs, maxDelayMs));
+			// Clamped: an absurd Retry-After (Telegram flood control can send hours)
+			// would otherwise stall the waitUntil for that long.
+			await sleep(Math.min(retryAfter ?? backoff(attempt, baseDelayMs, maxDelayMs), maxDelayMs));
 		} catch (error) {
 			lastError = error;
 			if (attempt === attempts) throw error;

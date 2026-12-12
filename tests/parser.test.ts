@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractTextFromHtml, extractOtpCodes } from '../src/parser';
+import { extractTextFromHtml, extractOtpCodes, buildEmailSummary } from '../src/parser';
 
 describe('extractTextFromHtml', () => {
 	it('strips tags including attributes containing >', () => {
@@ -68,5 +68,23 @@ describe('extractOtpCodes', () => {
 		const text = extractTextFromHtml('<p>Your code is &#49;&#50;&#51;&#52;&#53;&#54; &amp; it expires soon.</p>');
 		expect(text).toContain('123456');
 		expect(extractOtpCodes(text)).toEqual(['123456']);
+	});
+
+	it('bounds the HTML it scans', () => {
+		const html = `${'<p>x</p>'.repeat(100_000)}<p>Your code is 123456</p>`;
+		expect(extractTextFromHtml(html)).not.toContain('123456');
+	});
+});
+
+describe('buildEmailSummary', () => {
+	type EmailArg = Parameters<typeof buildEmailSummary>[0];
+
+	it('bounds the body attached to the notification', () => {
+		const email = { raw: '', from: { address: 'a@b.c' }, to: [], subject: 's' } as unknown as EmailArg;
+
+		const summary = buildEmailSummary(email, 'x'.repeat(300 * 1024), 1);
+
+		expect(summary).toContain('[truncated');
+		expect(summary.length).toBeLessThan(220 * 1024);
 	});
 });

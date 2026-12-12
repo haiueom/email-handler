@@ -3,6 +3,17 @@ import type { EmailRecord } from './types';
 export type SaveEmailResult = { status: 'stored'; id: number } | { status: 'duplicate' };
 
 /**
+ * True when the dedupe key is already stored.
+ *
+ * Checked before the raw MIME is archived to R2, so a retry does not re-upload.
+ * The `ON CONFLICT` in `saveEmail` still guards the race between the two.
+ */
+export async function emailExists(db: D1Database, dedupeKey: string): Promise<boolean> {
+	const row = await db.prepare('SELECT 1 FROM emails WHERE message_id = ?').bind(dedupeKey).first();
+	return row !== null;
+}
+
+/**
  * Inserts a parsed email into D1.
  *
  * `message_id` holds a dedupe key with a UNIQUE index behind it, so an Email
@@ -74,4 +85,29 @@ export async function deleteOldEmails(db: D1Database, retentionDays: number): Pr
 	}
 
 	return result.meta.changes ?? 0;
+}
+
+/**
+ * R2 keys referenced by rows the retention cleanup is about to delete.
+ *
+ * Collected *before* the rows are deleted, so the scheduled handler can remove
+ * the archived blobs too instead of leaving them behind forever.
+ */
+export async function listArchivedRawKeys(db: D1Database, retentionDays: number): Promise<string[]> {
+	const result = await db
+		.prepare(
+			`SELECT raw_email, body_html FROM emails
+			WHERE received_at < datetime('now', ?)`,
+		)
+		.bind(`-${retentionDays} days`)
+		.all<{ raw_email: string | null; body_html: string | null }>();
+
+	const keys: string[] = [];
+	for (const row of result.results ?? []) {
+		for (const value of [row.raw_email, row.body_html]) {
+			const match = value?.match(/archived in R2: ([^\]]+)\]/);
+			if (match?.[1]) keys.push(match[1]);
+		}
+	}
+	return keys;
 }

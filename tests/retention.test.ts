@@ -21,7 +21,7 @@ describe('parseRetentionDays', () => {
 	});
 });
 
-function createDb(result: { success?: boolean; changes?: number } = {}) {
+function createDb(result: { success?: boolean; changes?: number; rows?: { raw_email: string | null; body_html: string | null }[] } = {}) {
 	const prepared: string[] = [];
 	const bound: unknown[][] = [];
 	const db = {
@@ -32,6 +32,7 @@ function createDb(result: { success?: boolean; changes?: number } = {}) {
 					bound.push(args);
 					return {
 						run: async () => ({ success: result.success ?? true, meta: { changes: result.changes ?? 0 } }),
+						all: async () => ({ results: result.rows ?? [] }),
 					};
 				},
 			};
@@ -116,9 +117,26 @@ describe('scheduled handler', () => {
 		expect(pending).toHaveLength(1);
 		await Promise.all(pending);
 
-		expect(prepared[0]).toContain("datetime('now', ?)");
+		expect(prepared.some((sql) => sql.includes('DELETE FROM emails'))).toBe(true);
 		expect(bound[0]).toEqual(['-90 days']);
 		expect(infoSpy).toHaveBeenCalledWith('Retention: deleted 3 email(s) older than 90 day(s).');
+	});
+
+	it('deletes the R2 blobs the expired rows point at', async () => {
+		const { db } = createDb({
+			changes: 2,
+			rows: [
+				{ raw_email: '[raw MIME archived in R2: raw/aaa.eml]', body_html: '' },
+				{ raw_email: '', body_html: '[body HTML archived in R2: html/bbb.html]' },
+			],
+		});
+		const { ctx, pending } = createCtx();
+		const del = vi.fn(async () => undefined);
+
+		worker.scheduled(controller, createEnv(db, { RETENTION_DAYS: '90', RAW_BUCKET: { delete: del } }), ctx);
+		await Promise.all(pending);
+
+		expect(del).toHaveBeenCalledWith(['raw/aaa.eml', 'html/bbb.html']);
 	});
 
 	it('logs a cleanup failure without throwing', async () => {

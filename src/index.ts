@@ -1,5 +1,5 @@
 import { handleEmail } from './email';
-import { deleteOldEmails, parseRetentionDays } from './db';
+import { deleteOldEmails, listArchivedRawKeys, parseRetentionDays } from './db';
 
 export default {
 	email: handleEmail,
@@ -10,15 +10,29 @@ export default {
 	 * Cloudflare only calls this when `wrangler.jsonc` declares a cron trigger.
 	 * This project ships without one, so `scheduled()` never runs here. Enable it
 	 * by uncommenting the `triggers` block and setting `RETENTION_DAYS`.
+	 *
+	 * Archived R2 blobs are removed as well; without that the pointers vanish but
+	 * the objects would stay forever.
 	 */
 	scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
 		const retentionDays = parseRetentionDays(env.RETENTION_DAYS);
 		if (retentionDays === null) return;
 
 		ctx.waitUntil(
-			deleteOldEmails(env.DB, retentionDays)
-				.then((deleted) => console.info(`Retention: deleted ${deleted} email(s) older than ${retentionDays} day(s).`))
-				.catch((error) => console.error('Retention cleanup failed:', error)),
+			(async () => {
+				// Collect before deleting: the rows hold the only pointer to the blobs.
+				const keys = await listArchivedRawKeys(env.DB, retentionDays);
+				const deleted = await deleteOldEmails(env.DB, retentionDays);
+
+				if (env.RAW_BUCKET && keys.length > 0) {
+					// R2 accepts at most 1000 keys per delete call.
+					for (let i = 0; i < keys.length; i += 1000) {
+						await env.RAW_BUCKET.delete(keys.slice(i, i + 1000));
+					}
+				}
+
+				console.info(`Retention: deleted ${deleted} email(s) older than ${retentionDays} day(s).`);
+			})().catch((error) => console.error('Retention cleanup failed:', error)),
 		);
 	},
 } satisfies ExportedHandler<Env>;

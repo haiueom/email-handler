@@ -32,11 +32,16 @@ function decodeEntities(text: string): string {
 	});
 }
 
+/** Attacker-controlled HTML is bounded: the tag regex below can degrade on big inputs. */
+const MAX_HTML_CHARS = 512 * 1024;
+
 /**
  * Strips HTML tags and decodes common entities, returns plain text.
  */
 export function extractTextFromHtml(html: string): string {
-	const withoutMarkup = html
+	const bounded = html.length > MAX_HTML_CHARS ? html.slice(0, MAX_HTML_CHARS) : html;
+
+	const withoutMarkup = bounded
 		// Drop script/style blocks entirely so their contents don't leak into output
 		.replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, ' ')
 		.replace(/<style\b[^>]*>[\s\S]*?<\/style[^>]*>/gi, ' ')
@@ -162,11 +167,20 @@ export function formatAddressList(addresses?: Address[]): string {
 	return addresses.map(formatAddress).join(', ');
 }
 
+/** Discord rejects attachments over 8 MB; plain text stays well below that. */
+const MAX_SUMMARY_BODY_CHARS = 200 * 1024;
+
+/** Bounds the `.txt` attachment so a huge body cannot make the upload fail. */
+function truncateSummary(body: string): string {
+	if (body.length <= MAX_SUMMARY_BODY_CHARS) return body;
+	return `${body.slice(0, MAX_SUMMARY_BODY_CHARS)}\n…[truncated ${body.length - MAX_SUMMARY_BODY_CHARS} characters]`;
+}
+
 /**
  * Builds the plain-text summary file attached to the Discord message.
  */
 export function buildEmailSummary(email: Omit<EmailRecord, 'id'>, extractedText: string, storedId: number): string {
-	const body = email.text || extractedText || '(No body text)';
+	const body = truncateSummary(extractedText || email.text || '(No body text)');
 
 	const attachments =
 		(email.attachments?.length ?? 0) > 0
