@@ -41,11 +41,11 @@ On each incoming email:
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL for email notifications             | No       |
 | `TELEGRAM_BOT_TOKEN`  | Telegram bot token from @BotFather                      | No       |
 | `TELEGRAM_CHAT_ID`    | Telegram chat ID to post notifications to               | No       |
-| `FALLBACK_EMAIL`      | Fallback recipient address if processing fails          | Yes      |
+| `FALLBACK_EMAIL`      | Fallback recipient if processing fails; optional       | No       |
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
 | `RETENTION_DAYS`      | Delete stored emails older than this many days (opt-in) | No       |
-| `RAW_BUCKET`          | R2 binding (`email-raw`) to archive raw MIME over 1 MB  | No       |
+| `RAW_BUCKET`          | R2 binding (`email-raw`) to archive oversized fields    | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
 

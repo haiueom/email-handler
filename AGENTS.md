@@ -110,7 +110,7 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
 | `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
-| `RAW_BUCKET`          | Binding  | R2 bucket (`email-raw`) for large raw MIME |
+| `RAW_BUCKET`          | Binding  | R2 bucket (`email-raw`) for oversized fields |
 
 ## Database
 

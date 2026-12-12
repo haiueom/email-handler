@@ -11,25 +11,26 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 - **Penguraian email**: Mengurai MIME mentah dengan `postal-mime`, mengekstrak teks dari HTML, dan mendeteksi kode OTP (numerik maupun alfanumerik, dengan tingkatan keyword kuat/lemah agar tidak salah deteksi).
 - **Blocklist pengirim**: Menolak email dari alamat tertentu atau pola domain (mendukung wildcard `*`, dikonfigurasi via env vars).
 - **Penyimpanan D1**: Menyimpan data email lengkap (pengirim, penerima, subjek, body teks, body HTML, MIME mentah) di Cloudflare D1.
-- **Dedupe**: Kunci stabil (`Message-ID`, atau SHA-256 dari MIME mentah jika tidak ada) di balik index `UNIQUE`, jadi retry dari Email Routing tidak pernah membuat baris kedua atau notifikasi OTP kedua.
-- **Arsip R2**: MIME mentah di atas 1 MB diunggah ke bucket `email-raw` dan D1 menyimpan penunjuk, bukan salinan yang terpotong.
+- **Dedupe**: Kunci stabil (`Message-ID`, atau SHA-256 dari MIME mentah jika tidak ada) yang dibatasi per penerima dan dilindungi index `UNIQUE`, jadi retry dari Email Routing tidak pernah membuat baris kedua atau notifikasi OTP kedua.
+- **Arsip R2**: MIME mentah atau HTML di atas 256 KB diunggah ke bucket `email-raw` dan D1 menyimpan penunjuk, bukan salinan yang terpotong.
 - **Notifikasi Discord**: Mengirimkan ringkasan `.txt` dengan kode OTP ke Discord webhook.
 - **Notifikasi Telegram**: Mengunggah ringkasan `.txt` yang sama sebagai dokumen, dengan metadata di caption HTML (satu panggilan API).
 - **Retensi opt-in**: Pembersihan harian opsional lewat `RETENTION_DAYS`; mati secara default, jadi tidak ada yang dihapus kecuali kamu mengaktifkannya.
-- **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After`) dengan timeout 10 detik per percobaan.
-- **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; MIME mentah di atas 1 MB disimpan sebagai penanda eksplisit.
+- **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After` yang dibatasi 8 detik) dengan timeout 10 detik per percobaan.
+- **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; field di atas 256 KB diarsipkan atau dipotong agar tidak melewati batas baris D1.
 
 ## Cara Kerja
 
 Pada setiap email masuk:
 
 1. Email di atas 10 MB langsung diteruskan ke `FALLBACK_EMAIL` tanpa di-parse.
-2. MIME mentah diurai; pengirim dicek terhadap blocklist — pertama envelope sender (`message.from`), lalu header `From:`. Email yang diblokir di-reject dengan `setReject`.
+2. Envelope sender dicek terhadap blocklist sebelum body dibaca; setelah parsing header `From:` juga dicek. Email yang diblokir di-reject dengan `setReject`.
 3. Teks diekstrak dari body HTML (dengan decoding entity named/decimal/hex); kode OTP dideteksi.
-4. Kunci dedupe dihitung dari `Message-ID` (atau SHA-256 dari MIME mentah). MIME mentah di atas 1 MB diunggah ke R2 dan diganti dengan penunjuk.
-5. Email dimasukkan ke D1 dengan `ON CONFLICT DO NOTHING`; pengiriman duplikat berhenti di sini, tanpa notifikasi kedua.
-6. Ringkasan `.txt` dibuat dan dikirim ke Discord/Telegram dengan kode OTP yang disorot.
-7. Jika terjadi error, blocklist dicek ulang (fail-closed) dan email mentah diteruskan ke `FALLBACK_EMAIL` jika dikonfigurasi.
+4. Kunci dedupe dihitung dari penerima plus `Message-ID` (atau SHA-256 dari MIME mentah). Pengiriman duplikat berhenti di sini, sebelum ada unggahan R2.
+5. MIME mentah di atas 256 KB, dan HTML yang terlalu besar, diunggah ke R2 dan diganti dengan penunjuk.
+6. Email dimasukkan ke D1 dengan `ON CONFLICT DO NOTHING`; pengiriman duplikat berhenti di sini, tanpa notifikasi kedua.
+7. Ringkasan `.txt` dibuat dan dikirim ke Discord/Telegram dengan kode OTP yang disorot.
+8. Jika terjadi error, blocklist dicek ulang (fail-closed) dan email mentah diteruskan ke `FALLBACK_EMAIL` jika dikonfigurasi.
 
 ## Konfigurasi
 
@@ -40,11 +41,11 @@ Pada setiap email masuk:
 | `DISCORD_WEBHOOK_URL` | URL Discord webhook untuk notifikasi email                | Tidak |
 | `TELEGRAM_BOT_TOKEN`  | Token bot Telegram dari @BotFather                        | Tidak |
 | `TELEGRAM_CHAT_ID`    | ID chat Telegram untuk notifikasi                         | Tidak |
-| `FALLBACK_EMAIL`      | Alamat email penerima cadangan jika pemrosesan gagal      | Ya    |
+| `FALLBACK_EMAIL`      | Alamat penerima cadangan jika pemrosesan gagal; opsional | Tidak |
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
 | `RETENTION_DAYS`      | Hapus email lebih tua dari N hari (opt-in)                | Tidak |
-| `RAW_BUCKET`          | Binding R2 (`email-raw`) untuk arsip MIME mentah di atas 1 MB | Tidak |
+| `RAW_BUCKET`          | Binding R2 (`email-raw`) untuk mengarsipkan field besar  | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
 
@@ -199,24 +200,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_emails_message_id ON emails (message_id);
 
 ### Dedupe
 
-`computeDedupeKey(messageId, rawBuffer)` di `src/dedupe.ts` menghasilkan nilai yang disimpan di `message_id`:
+`computeDedupeKey(messageId, rawBuffer, recipient)` di `src/dedupe.ts` menghasilkan nilai yang disimpan di `message_id`:
 
-- `mid:<message-id huruf kecil>` jika pesan punya header `Message-ID` (diutamakan, tetap sama meski byte berbeda)
-- `sha256:<hex>` dari MIME mentah jika tidak ada
+- `mid:<recipient>:<message-id huruf kecil>` jika pesan punya header `Message-ID` (diutamakan, tetap sama meski byte berbeda)
+- `sha256:<recipient>:<hex>` dari MIME mentah jika tidak ada
 
-`saveEmail()` memakai `INSERT ... ON CONFLICT(message_id) DO NOTHING` dan mengembalikan `{ status: 'duplicate' }` ketika `meta.changes === 0`. `handleEmail()` lalu berhenti tanpa mengirim notifikasi, jadi retry dari Email Routing tidak bisa menghasilkan baris ganda atau pesan OTP ganda. Index `UNIQUE` membolehkan banyak `NULL`, sehingga baris lama tetap valid.
+Cakupan penerima penting: satu email massal yang dikirim ke dua inbox yang di-route membawa `Message-ID` yang sama, dan salinan kedua itu email terpisah, bukan retry.
+
+`handleEmail()` memanggil `emailExists()` lebih dulu supaya retry berhenti sebelum MIME mentah diunggah ke R2. `saveEmail()` tetap memakai `INSERT ... ON CONFLICT(message_id) DO NOTHING` dan mengembalikan `{ status: 'duplicate' }` ketika `meta.changes === 0`, yang menangani balapan antara pengecekan dan insert. Index `UNIQUE` membolehkan banyak `NULL`, sehingga baris lama tetap valid.
 
 Database yang dibuat sebelum kolom ini ada perlu migrasi sekali jalan `migrations/001-add-message-id.sql` sebelum menjalankan `schema.sql`.
 
 ### Batas ukuran pesan
 
-| Batas              | Perilaku                                                           |
-| ------------------ | ------------------------------------------------------------------ |
-| 10 MB (`rawSize`)  | Tidak diurai; langsung diteruskan ke `FALLBACK_EMAIL`.             |
-| 1 MB MIME mentah   | `raw_email` menyimpan penanda eksplisit `[raw MIME omitted: …]`.   |
-| 1024 karakter      | Caption Telegram: field teks diperkecil sampai muat, markup tidak pernah dipotong. |
+| Batas                          | Perilaku                                                            |
+| ------------------------------ | ------------------------------------------------------------------- |
+| 10 MB (`rawSize`)              | Tidak diurai; langsung diteruskan ke `FALLBACK_EMAIL`.              |
+| 256 KB per field               | `raw_email` / `body_html` masuk R2 dengan penunjuk; `body_text` dipotong. |
+| 512 K karakter HTML (ekstrak)  | Hanya bagian awal yang diubah ke teks; membatasi regex tag.         |
+| 200 K karakter (ringkasan)     | Lampiran `.txt` dipotong dengan penanda eksplisit.                  |
+| 1024 karakter                  | Caption Telegram: field teks diperkecil sampai muat, markup tidak pernah dipotong. |
 
-Penanda MIME mentah ada supaya baris tidak pernah menjadi salinan email yang terpotong diam-diam.
+Batas inline menjaga baris tetap di bawah batas 1 MB D1; penanda memastikan field tidak pernah menjadi salinan terpotong diam-diam.
 
 ### Arsip pesan besar (R2)
 
@@ -234,11 +239,13 @@ Buat bucket-nya sekali per akun:
 wrangler r2 bucket create email-raw
 ```
 
-`storeRaw()` mengunggah pesan di atas 1 MB ke `raw/<sha256>.eml` dan D1 menyimpan penunjuk (`[raw MIME archived in R2: …]`). Kalau unggahan gagal, error dicatat dan penanda tetap dipakai sehingga baris tetap tersimpan. Tanpa binding (misalnya dev lokal sebelum bucket dibuat), yang disimpan adalah penanda eksplisit.
+`storeRaw()` mengunggah MIME mentah yang besar atau bukan UTF-8 ke `raw/<sha256>.eml` dan D1 menyimpan penunjuk (`[raw MIME archived in R2: …]`). `storeField()` melakukan hal yang sama untuk `body_html` yang terlalu besar (`html/<sha256>.html`). MIME biner tidak pernah di-decode inline. Kalau unggahan gagal, error dicatat dan penanda tetap dipakai sehingga baris tetap tersimpan. Tanpa binding (misalnya dev lokal sebelum bucket dibuat), yang disimpan adalah penanda eksplisit.
+
+`body_text` yang terlalu besar dipotong dengan penanda eksplisit alih-alih diarsipkan: kolom itu yang bisa dicari. Batas 256 KB per field menjaga seluruh baris di bawah batas 1 MB D1, jadi newsletter besar tidak lagi menggagalkan INSERT.
 
 ### Retry notifikasi
 
-Panggilan Discord dan Telegram mencoba ulang hingga 3 kali pada `408`/`425`/`429`/`5xx`, menghormati `Retry-After`, dan membatalkan tiap percobaan setelah 10 detik (`src/http.ts`). Kegagalan dicatat ke log dan tidak pernah menggagalkan handler email.
+Panggilan Discord dan Telegram mencoba ulang hingga 3 kali pada `408`/`425`/`429`/`5xx`, menghormati `Retry-After` yang dibatasi 8 detik, dan membatalkan tiap percobaan setelah 10 detik (`src/http.ts`). Kegagalan dicatat ke log dan tidak pernah menggagalkan handler email.
 
 ### Retensi data (opt-in)
 
@@ -249,6 +256,7 @@ Kemampuannya tetap ada di kode untuk siapa pun yang membutuhkannya:
 - `parseRetentionDays(raw)` di `src/db.ts` mengembalikan `null` untuk nilai kosong, bukan bilangan bulat, nol, atau negatif, sehingga salah ketik mematikan pembersihan alih-alih menghapus semuanya.
 - `deleteOldEmails(db, days)` menjalankan `DELETE FROM emails WHERE received_at < datetime('now', ?)`. Batas waktu dihitung SQLite, jadi memakai jam database dan format teks `YYYY-MM-DD HH:MM:SS` yang sama dengan `received_at`.
 - `scheduled()` di `src/index.ts` membaca `RETENTION_DAYS`, berhenti kalau `null`, dan menjalankan pembersihan di dalam `ctx.waitUntil()`; kegagalan dicatat ke log dan tidak menggagalkan invocation.
+- Baris yang kedaluwarsa dipilih dulu (`listArchivedRawKeys()`), lalu dihapus, lalu blob R2 yang ditunjuk ikut dihapus, dalam batch 1000 key.
 
 Untuk mengaktifkan: buka komentar blok `triggers` di `wrangler.jsonc`, deploy, lalu `wrangler secret put RETENTION_DAYS` (misal `90`). Tanpa cron trigger handler tidak pernah dipanggil, jadi secret saja tidak mengubah apa pun.
 
