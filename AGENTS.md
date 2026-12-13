@@ -278,7 +278,7 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
     wrangler secret put RETENTION_DAYS
     ```
 
-4. Deploy. Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys automatically; `pnpm deploy` is only needed for a manual deploy from a local machine:
+4. Deploy. Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys automatically; `pnpm deploy` is only needed for a manual deploy from a local machine. Workers Builds needs the build command `pnpm build` and the deploy command `npx wrangler deploy`; with an empty build command there is no `dist/` and Wrangler fails on the missing `assets.directory`:
 
     ```bash
     pnpm deploy

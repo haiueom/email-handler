@@ -171,7 +171,7 @@ Vite serves the React inbox and runs the Worker (with local D1/R2) through the C
 
 ### 7. Deploy
 
-Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. To deploy from your machine instead:
+Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. Its build command must be `pnpm build` (deploy command stays `npx wrangler deploy`): without the Vite build there is no `dist/`, and Wrangler then fails with `The assets property in your configuration is missing the required directory property`. To deploy from your machine instead:
 
 ```bash
 pnpm deploy
