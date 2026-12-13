@@ -5,6 +5,7 @@
 - **Runtime**: Cloudflare Workers
 - **Database**: Cloudflare D1 (SQLite)
 - **Email parsing**: `postal-mime` v4
+- **Web inbox**: React 19 + Vite (Cloudflare Vite plugin), served as Workers static assets
 - **TypeScript**: v7
 
 ## Project Structure
@@ -12,7 +13,9 @@
 ```
 email-handler/
 ├── src/
-│   ├── index.ts              # Main worker entry (email handler)
+│   ├── index.ts              # Main worker entry (email handler + API fetch)
+│   ├── api.ts                # Authenticated JSON API for the web inbox
+│   ├── client/               # React inbox (App.tsx, main.tsx, styles.css)
 │   ├── email.ts              # Email handler (parse, filter, store, notify)
 │   ├── db.ts                 # D1 operations (saveEmail)
 │   ├── parser.ts             # HTML text extraction, OTP detection, summary formatting
@@ -23,6 +26,9 @@ email-handler/
 │   ├── filter.ts             # Sender blocklist logic
 │   ├── env.d.ts              # Env var types that survive cf-typegen
 │   └── types.ts              # TypeScript types
+├── public/                   # Static assets copied by Vite (_headers, favicon)
+├── index.html                # Vite client entry
+├── vite.config.ts            # React + Cloudflare Vite plugin
 ├── schema.sql                # D1 schema (idempotent, never drops data)
 ├── reset.sql                 # DESTRUCTIVE: DROP TABLE emails (manual only)
 ├── migrations/               # One-time upgrades for existing databases
@@ -47,6 +53,15 @@ email-handler/
 8. **Build summary** with `buildEmailSummary()` — formats as plain text
 9. **Send notifications** via `ctx.waitUntil()` — Discord (embed + `.txt` attachment), Telegram (`sendDocument` + HTML caption), both with OTP
 10. **Fallback**: On error, forwards raw email to `FALLBACK_EMAIL` if configured
+
+### Web inbox
+
+Static assets serve the React SPA at `/`; `run_worker_first` sends only `/api/*` to the Worker. `handleApi()` in `src/api.ts` checks the `AUTH_TOKEN` bearer secret (SHA-256 digest comparison, fails closed when unset), then queries D1 with bound parameters.
+
+- `GET /api/emails` fetches `limit + 1` rows to compute `nextOffset` without a `COUNT(*)`
+- detail reads archived `body_html` from R2 when D1 holds a pointer, with a 1 MB display cap
+- `DELETE /api/emails/:id` deletes the row first, then the referenced R2 blobs, so a blob failure leaves an orphan instead of a dangling pointer
+- email HTML only renders in a sandboxed iframe with its own CSP; remote images, styles and fonts are always blocked (only `data:` images render)
 
 ### OTP Detection
 
@@ -84,14 +99,16 @@ Parsed at runtime by `getBlockedEmails(env)` and `getBlockPatterns(env)` in `src
 ## Commands
 
 ```bash
-pnpm dev          # Start local dev server (wrangler dev)
-pnpm deploy       # Verify, then deploy to Cloudflare Workers
-pnpm deploy-min   # Verify, then deploy with minification
+pnpm dev          # Vite + Worker dev server (Cloudflare plugin)
+pnpm build        # Build the React client and Worker bundle
+pnpm preview      # Build, then preview in the Workers runtime
+pnpm deploy       # Verify, build, then deploy to Cloudflare
+pnpm deploy-min   # Verify, build, then deploy with minification
 pnpm cf-typegen   # Regenerate worker-configuration.d.ts from wrangler.jsonc
 pnpm typecheck    # Run TypeScript type checks
 pnpm test         # Run unit tests (Vitest)
 pnpm format:check # Prettier check for src/ and tests/
-pnpm bundle:check # wrangler deploy --dry-run (bundle validity)
+pnpm bundle:check # Build, then wrangler deploy --dry-run (bundle validity)
 pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Run TypeScript + Prettier checks
 ```
@@ -110,6 +127,7 @@ All configured in Wrangler secrets or `.dev.vars`:
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
 | `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
+| `AUTH_TOKEN`          | Secret   | Bearer token for the web inbox API     |
 | `RAW_BUCKET`          | Binding  | R2 bucket (`email-raw`) for oversized fields |
 
 ## Database

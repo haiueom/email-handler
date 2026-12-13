@@ -1,8 +1,16 @@
 import { handleEmail } from './email';
+import { handleApi } from './api';
 import { deleteOldEmails, listArchivedRawKeys, parseRetentionDays } from './db';
 
 export default {
 	email: handleEmail,
+
+	/** Serves the web inbox JSON API. Static files are handled by Workers assets. */
+	async fetch(request: Request, env: Env): Promise<Response> {
+		const { pathname } = new URL(request.url);
+		if (pathname.startsWith('/api/')) return handleApi(request, env);
+		return new Response('Not found', { status: 404 });
+	},
 
 	/**
 	 * Retention cleanup, opt-in.

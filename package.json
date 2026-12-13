@@ -1,24 +1,34 @@
 {
 	"name": "email-handler",
 	"version": "1.0.0",
+	"type": "module",
 	"scripts": {
 		"deploy": "pnpm verify && wrangler deploy",
 		"deploy-min": "pnpm verify && wrangler deploy --minify",
-		"dev": "wrangler dev",
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite build && vite preview",
 		"cf-typegen": "wrangler types",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
-		"format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",
-		"bundle:check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
+		"format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"tests/**/*.ts\"",
+		"bundle:check": "vite build && wrangler deploy --dry-run",
 		"verify": "pnpm typecheck && pnpm format:check && pnpm test && pnpm bundle:check",
 		"precommit": "pnpm typecheck && pnpm format:check"
 	},
 	"dependencies": {
-		"postal-mime": "^4.2.1"
+		"postal-mime": "^4.2.1",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1"
 	},
 	"devDependencies": {
+		"@cloudflare/vite-plugin": "1.52.1",
+		"@types/react": "^19.3.3",
+		"@types/react-dom": "^19.3.0",
+		"@vitejs/plugin-react": "^6.3.1",
 		"prettier": "^3.10.2",
 		"typescript": "^7.0.2",
+		"vite": "^8.4.2",
 		"vitest": "^5.1.2",
 		"wrangler": "^4.173.1"
 	}

@@ -43,6 +43,14 @@
 		"mode": "smart",
 	},
 
+	// Static web inbox (React + Vite). The Vite plugin fills in the built client
+	// directory; do not set `directory` here.
+	// Docs: https://developers.cloudflare.com/workers/vite-plugin/reference/static-assets/
+	"assets": {
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/api/*"],
+	},
+
 	// Bind a D1 Database.
 	// Docs: https://developers.cloudflare.com/workers/wrangler/configuration/#d1-databases
 	"d1_databases": [

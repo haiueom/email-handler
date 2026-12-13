@@ -20,7 +20,7 @@ function createMessage(raw: string | Uint8Array | ReadableStream<Uint8Array>, op
 		from: options.from ?? 'alice@example.com',
 		to: 'inbox@example.com',
 		headers: new Headers(),
-		raw: bytes ? new Response(bytes).body! : raw,
+		raw: bytes ? new Response(new Uint8Array(bytes).buffer).body! : raw,
 		rawSize: options.rawSize ?? bytes?.byteLength ?? 0,
 		setReject: reject,
 		forward,

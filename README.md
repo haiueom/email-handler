@@ -11,6 +11,7 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 - **Email parsing**: Parses raw MIME with `postal-mime`, extracts text from HTML, and detects OTP codes (numeric and alphanumeric, with strong/weak keyword tiers to avoid false positives).
 - **Sender blocklist**: Rejects emails from specific addresses or domain patterns (supports `*` wildcard, configured via env vars).
 - **D1 storage**: Stores full email data (sender, recipient, subject, body text, body HTML, raw MIME) in Cloudflare D1.
+- **Web inbox**: A React single-page client served by the same Worker, with search, pagination, HTML/text views, and delete. The API is protected by a bearer token (`AUTH_TOKEN`).
 - **Dedupe**: A stable key (`Message-ID`, or a SHA-256 of the raw MIME when absent) scoped to the recipient and behind a `UNIQUE` index, so an Email Routing retry never creates a second row or a second OTP notification.
 - **R2 archival**: Raw MIME or HTML over 256 KB is uploaded to the `email-raw` bucket and D1 keeps a pointer, instead of storing a truncated copy.
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
@@ -45,9 +46,11 @@ On each incoming email:
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
 | `RETENTION_DAYS`      | Delete stored emails older than this many days (opt-in) | No       |
+| `AUTH_TOKEN`          | Bearer token for the web inbox and JSON API             | No*      |
 | `RAW_BUCKET`          | R2 binding (`email-raw`) to archive oversized fields    | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
+> `AUTH_TOKEN` is optional for email capture, but the web inbox/API fails closed (503) until it is set.
 
 Example `.env`:
 
@@ -58,6 +61,7 @@ TELEGRAM_CHAT_ID=123456789
 FALLBACK_EMAIL=you@example.com
 BLOCKED_EMAILS=spam@example.com,scam@test.com
 BLOCK_PATTERNS=spam.com,*.spam.com
+AUTH_TOKEN=replace-with-openssl-rand-hex-32
 ```
 
 ## Setup
@@ -129,11 +133,13 @@ Create a `.dev.vars` file for local development:
 ```env
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/<id>/<token>
 FALLBACK_EMAIL=you@example.com
+AUTH_TOKEN=dev-token
 ```
 
 For production, set secrets via Wrangler:
 
 ```bash
+wrangler secret put AUTH_TOKEN
 wrangler secret put DISCORD_WEBHOOK_URL
 wrangler secret put FALLBACK_EMAIL
 
@@ -161,6 +167,8 @@ wrangler r2 bucket create email-raw
 pnpm dev
 ```
 
+Vite serves the React inbox and runs the Worker (with local D1/R2) through the Cloudflare Vite plugin. Open the printed URL (default `http://localhost:5173`) and enter the `AUTH_TOKEN` from `.dev.vars`.
+
 ### 7. Deploy
 
 Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. To deploy from your machine instead:
@@ -168,6 +176,8 @@ Pushing to `main` triggers the Cloudflare Workers Builds integration, which buil
 ```bash
 pnpm deploy
 ```
+
+`pnpm deploy` runs the checks, builds the client with Vite, then deploys the Worker and its static assets.
 
 ### 8. Configure email routing
 
@@ -262,6 +272,26 @@ To enable it: uncomment the `triggers` block in `wrangler.jsonc`, deploy, then `
 
 To wipe the table on purpose, run `reset.sql` — that is the other destructive path, and it is manual.
 
+## Web inbox
+
+The Worker serves a React single-page inbox at `/` and a small JSON API under `/api/`. Both are deployed together; no separate Pages project is needed.
+
+Every API request needs the `AUTH_TOKEN` secret:
+
+```http
+Authorization: Bearer <AUTH_TOKEN>
+```
+
+The API returns `503` when `AUTH_TOKEN` is unset, so a forgotten secret cannot expose stored email. Tokens are compared as SHA-256 digests, and the client keeps the token in `sessionStorage` (cleared when the tab closes). For multi-user or SSO access, put the Worker behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) instead.
+
+| Endpoint                  | Method   | Description                                                    |
+| ------------------------- | -------- | -------------------------------------------------------------- |
+| `/api/emails`             | `GET`    | List newest first. Query: `limit` (1-100), `offset`, `q`        |
+| `/api/emails/:id`         | `GET`    | Full message; archived HTML is resolved from R2                |
+| `/api/emails/:id`         | `DELETE` | Delete the row and its archived R2 objects                     |
+
+The client renders HTML inside a sandboxed iframe with its own CSP. Remote images, stylesheets and fonts are always blocked — only `data:` images render, so tracking pixels never fire. There is no image toggle. `prefers-color-scheme` drives the light/dark theme, and the layout collapses to a list/reader view on phones.
+
 ## CI
 
 GitHub Actions runs typecheck, Prettier, and tests on push/PR to `main`/`master` (see `.github/workflows/ci.yml`). The job runs on Node 22 because `wrangler` 4.x requires Node >= 22.12 and `vitest` 5 requires >= 22.12.
@@ -271,14 +301,16 @@ A push to `main` also triggers the Cloudflare Workers Builds integration, which 
 ## Scripts
 
 ```bash
-pnpm dev          # Local dev via wrangler
-pnpm deploy       # Verify, then deploy to Cloudflare
-pnpm deploy-min   # Verify, then deploy with minification
+pnpm dev          # Vite + Worker dev server (Cloudflare plugin)
+pnpm build        # Build the React client and Worker bundle
+pnpm preview      # Build, then preview in the Workers runtime
+pnpm deploy       # Verify, build, then deploy to Cloudflare
+pnpm deploy-min   # Verify, build, then deploy with minification
 pnpm cf-typegen   # Generate Cloudflare binding types
 pnpm typecheck    # Run TypeScript type checks
 pnpm test         # Run unit tests (Vitest)
 pnpm format:check # Prettier check for src/ and tests/
-pnpm bundle:check # wrangler deploy --dry-run (bundle validity)
+pnpm bundle:check # Build, then wrangler deploy --dry-run (bundle validity)
 pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Run TypeScript + Prettier checks
 ```

@@ -31,4 +31,11 @@ interface Env {
 	 * or non-positive values also disable the cleanup.
 	 */
 	RETENTION_DAYS?: string;
+	/**
+	 * Bearer token for the web inbox and its JSON API.
+	 *
+	 * The API fails closed when this is unset, so the static shell loads but no
+	 * email can be read until the secret exists.
+	 */
+	AUTH_TOKEN?: string;
 }
