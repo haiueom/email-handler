@@ -11,7 +11,7 @@ A serverless Cloudflare Email Worker that parses incoming emails, stores them in
 - **Email parsing**: Parses raw MIME with `postal-mime`, extracts text from HTML, and detects OTP codes (numeric and alphanumeric, with strong/weak keyword tiers to avoid false positives).
 - **Sender blocklist**: Rejects emails from specific addresses or domain patterns (supports `*` wildcard, configured via env vars).
 - **D1 storage**: Stores full email data (sender, recipient, subject, body text, body HTML, raw MIME) in Cloudflare D1.
-- **Web inbox**: A React single-page client served by the same Worker, with search, pagination, HTML/text views, and delete. The API is protected by a bearer token (`AUTH_TOKEN`).
+- **Web inbox**: A React single-page client served by the same Worker, with search, pagination and HTML/text views. One password (`AUTH_TOKEN`) unlocks it through an HttpOnly session cookie; there are no user accounts.
 - **Dedupe**: A stable key (`Message-ID`, or a SHA-256 of the raw MIME when absent) scoped to the recipient and behind a `UNIQUE` index, so an Email Routing retry never creates a second row or a second OTP notification.
 - **R2 archival**: Raw MIME or HTML over 256 KB is uploaded to the `email-raw` bucket and D1 keeps a pointer, instead of storing a truncated copy.
 - **Discord notification**: Posts a `.txt` summary with embedded OTP codes to a Discord webhook.
@@ -46,7 +46,7 @@ On each incoming email:
 | `BLOCKED_EMAILS`      | Comma-separated exact sender addresses to block         | No       |
 | `BLOCK_PATTERNS`      | Comma-separated domain patterns to block (`*` wildcard) | No       |
 | `RETENTION_DAYS`      | Delete stored emails older than this many days (opt-in) | No       |
-| `AUTH_TOKEN`          | Bearer token for the web inbox and JSON API             | No*      |
+| `AUTH_TOKEN`          | Web inbox password (also accepted as bearer token)      | No*      |
 | `RAW_BUCKET`          | R2 binding (`email-raw`) to archive oversized fields    | No       |
 
 > Discord and Telegram are both optional. If neither is configured, emails are stored in D1 without a notification.
@@ -161,7 +161,7 @@ pnpm exec cf r2 buckets create --name email-raw
 pnpm dev
 ```
 
-Vite serves the React inbox and runs the Worker (with local D1/R2) through the Cloudflare Vite plugin. Open the printed URL (default `http://localhost:5173`) and enter the `AUTH_TOKEN` from `.dev.vars`.
+Vite serves the React inbox and runs the Worker (with local D1/R2) through the Cloudflare Vite plugin. Open the printed URL (default `http://localhost:5173`) and enter the password: the `AUTH_TOKEN` value from `.dev.vars`.
 
 ### 7. Deploy
 
@@ -268,13 +268,13 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
 
 The Worker serves a React single-page inbox at `/` and a small JSON API under `/api/`. Both are deployed together; no separate Pages project is needed.
 
-Every API request needs the `AUTH_TOKEN` secret:
+The inbox signs in with the single `AUTH_TOKEN` password. `POST /api/login` checks it and sets an HttpOnly `mailbox_session` cookie (`Secure`, `SameSite=Strict`, 30 days); the browser stores no token in script-readable storage. Scripts may still call the API with a header instead:
 
 ```http
 Authorization: Bearer <AUTH_TOKEN>
 ```
 
-The API returns `503` when `AUTH_TOKEN` is unset, so a forgotten secret cannot expose stored email. Tokens are compared as SHA-256 digests, and the client keeps the token in `sessionStorage` (cleared when the tab closes). For multi-user or SSO access, put the Worker behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) instead.
+The API returns `503` when `AUTH_TOKEN` is unset, so a forgotten secret cannot expose stored email. Secrets are compared as SHA-256 digests. The cookie is a stateless digest, so `POST /api/logout` only clears the browser's copy — rotating `AUTH_TOKEN` invalidates every existing session. For multi-user or SSO access, put the Worker behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) instead.
 
 | Endpoint                  | Method   | Description                                                    |
 | ------------------------- | -------- | -------------------------------------------------------------- |

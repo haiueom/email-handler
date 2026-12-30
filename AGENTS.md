@@ -56,7 +56,7 @@ email-handler/
 
 ### Web inbox
 
-Static assets serve the React SPA at `/`; `run_worker_first` sends only `/api/*` to the Worker. `handleApi()` in `src/api.ts` checks the `AUTH_TOKEN` bearer secret (SHA-256 digest comparison, fails closed when unset), then queries D1 with bound parameters.
+Static assets serve the React SPA at `/`; `run_worker_first` sends only `/api/*` to the Worker. `handleApi()` in `src/api.ts` fails closed (503) when `AUTH_TOKEN` is unset, accepts the `mailbox_session` cookie or a bearer header (SHA-256 digest comparison), then queries D1 with bound parameters.
 
 - `POST /api/login` checks the `AUTH_TOKEN` password and sets an HttpOnly `mailbox_session` cookie holding a SHA-256 digest of `mailbox-session:<token>`; `POST /api/logout` clears it, and other routes accept the cookie or a bearer header
 - `GET /api/emails` fetches `limit + 1` rows to compute `nextOffset` without a `COUNT(*)`
@@ -126,7 +126,7 @@ All configured in Worker secrets or `.dev.vars`: (`DB` and `RAW_BUCKET` come fro
 | `BLOCKED_EMAILS`      | Optional | Comma-separated sender addresses       |
 | `BLOCK_PATTERNS`      | Optional | Comma-separated domain patterns        |
 | `RETENTION_DAYS`      | Optional | Delete emails older than N days        |
-| `AUTH_TOKEN`          | Secret   | Bearer token for the web inbox API     |
+| `AUTH_TOKEN`          | Secret   | Web inbox password and bearer token    |
 | `RAW_BUCKET`          | Binding  | R2 bucket (`email-raw`) for oversized fields |
 
 ## Database

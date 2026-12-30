@@ -15,6 +15,7 @@ Cloudflare Email Worker serverless yang mengurai email masuk, menyimpannya di D1
 - **Arsip R2**: MIME mentah atau HTML di atas 256 KB diunggah ke bucket `email-raw` dan D1 menyimpan penunjuk, bukan salinan yang terpotong.
 - **Notifikasi Discord**: Mengirimkan ringkasan `.txt` dengan kode OTP ke Discord webhook.
 - **Notifikasi Telegram**: Mengunggah ringkasan `.txt` yang sama sebagai dokumen, dengan metadata di caption HTML (satu panggilan API).
+- **Web inbox**: Klien React satu halaman yang disajikan Worker yang sama, dengan pencarian, paginasi, dan tampilan HTML/teks. Satu password (`AUTH_TOKEN`) membukanya lewat cookie sesi HttpOnly; tidak ada akun pengguna.
 - **Retensi opt-in**: Pembersihan harian opsional lewat `RETENTION_DAYS`; mati secara default, jadi tidak ada yang dihapus kecuali kamu mengaktifkannya.
 - **Pengiriman tahan gangguan**: Notifikasi di-retry saat `429`/`5xx` (menghormati `Retry-After` yang dibatasi 8 detik) dengan timeout 10 detik per percobaan.
 - **Pemrosesan terbatas**: Email di atas 10 MB langsung diteruskan ke fallback tanpa di-parse; field di atas 256 KB diarsipkan atau dipotong agar tidak melewati batas baris D1.
@@ -45,9 +46,11 @@ Pada setiap email masuk:
 | `BLOCKED_EMAILS`      | Alamat pengirim yang diblokir, dipisahkan koma            | Tidak |
 | `BLOCK_PATTERNS`      | Pola domain yang diblokir, dipisahkan koma (wildcard `*`) | Tidak |
 | `RETENTION_DAYS`      | Hapus email lebih tua dari N hari (opt-in)                | Tidak |
+| `AUTH_TOKEN`          | Password web inbox (juga diterima sebagai bearer token)   | Tidak* |
 | `RAW_BUCKET`          | Binding R2 (`email-raw`) untuk mengarsipkan field besar  | Tidak |
 
 > Discord dan Telegram keduanya opsional. Jika tidak ada yang dikonfigurasi, email tetap disimpan di D1 tanpa notifikasi.
+> `AUTH_TOKEN` opsional untuk penangkapan email, tetapi web inbox/API bersifat fail-closed (503) sampai diisi.
 
 Contoh `.env`:
 
@@ -253,6 +256,19 @@ Kemampuannya tetap ada di kode untuk siapa pun yang membutuhkannya:
 Untuk mengaktifkan: buka komentar blok `triggers` di `cloudflare.config.ts`, deploy, lalu `pnpm exec cf workers secrets update RETENTION_DAYS --text 90`. Tanpa cron trigger handler tidak pernah dipanggil, jadi secret saja tidak mengubah apa pun.
 
 Untuk menghapus tabel secara sengaja, jalankan `reset.sql` — itu jalur destruktif lainnya, dan sifatnya manual.
+
+## Web inbox
+
+/ menyajikan SPA React, /api/* ditangani Worker. Password `AUTH_TOKEN` ditukar lewat `POST /api/login` menjadi cookie `mailbox_session` (HttpOnly, Secure, SameSite=Strict, 30 hari); browser tidak menyimpan token di storage yang bisa dibaca skrip. Skrip tetap bisa memakai `Authorization: Bearer <AUTH_TOKEN>`. API mengembalikan 503 saat `AUTH_TOKEN` belum diisi, dan rahasia dibandingkan sebagai digest SHA-256.
+
+| Endpoint | Method | Deskripsi |
+| --- | --- | --- |
+| `/api/login` | `POST` | `{ "password": "..." }` menyetel cookie sesi HttpOnly |
+| `/api/logout` | `POST` | Menghapus cookie sesi |
+| `/api/emails` | `GET` | Daftar terbaru dulu. Query: `limit` (1-100), `offset`, `q` |
+| `/api/emails/:id` | `GET` | Pesan lengkap; HTML yang diarsipkan diambil dari R2 |
+
+Cookie tidak disimpan di server, jadi `POST /api/logout` hanya menghapus salinan di browser; rotasi `AUTH_TOKEN` membatalkan semua sesi. Untuk akses multi-pengguna atau SSO, pasang Worker di belakang Cloudflare Access.
 
 ## CI
 
