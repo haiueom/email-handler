@@ -58,9 +58,9 @@ email-handler/
 
 Static assets serve the React SPA at `/`; `run_worker_first` sends only `/api/*` to the Worker. `handleApi()` in `src/api.ts` checks the `AUTH_TOKEN` bearer secret (SHA-256 digest comparison, fails closed when unset), then queries D1 with bound parameters.
 
+- `POST /api/login` checks the `AUTH_TOKEN` password and sets an HttpOnly `mailbox_session` cookie holding a SHA-256 digest of `mailbox-session:<token>`; `POST /api/logout` clears it, and other routes accept the cookie or a bearer header
 - `GET /api/emails` fetches `limit + 1` rows to compute `nextOffset` without a `COUNT(*)`
 - detail reads archived `body_html` from R2 when D1 holds a pointer, with a 1 MB display cap
-- `DELETE /api/emails/:id` deletes the row first, then the referenced R2 blobs, so a blob failure leaves an orphan instead of a dangling pointer
 - email HTML only renders in a sandboxed iframe with its own CSP; remote images, styles and fonts are always blocked (only `data:` images render)
 
 ### OTP Detection

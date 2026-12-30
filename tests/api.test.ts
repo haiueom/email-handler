@@ -126,22 +126,43 @@ describe('handleApi emails', () => {
 
 		expect(body.email.html).toBe('<p>Hello</p>');
 	});
+});
 
-	it('deletes the row and its archived blobs', async () => {
-		const row = {
-			raw_email: '[raw MIME archived in R2: raw/abc.eml]',
-			body_html: '[body HTML archived in R2: html/abc.html]',
-		};
-		const { db, calls } = createDb((sql) => (sql.startsWith('DELETE') ? { changes: 1 } : { row }));
-		const { bucket, deleted } = createBucket();
-
+describe('password login', () => {
+	it('rejects a wrong password without setting a cookie', async () => {
+		const { db } = createDb();
 		const response = await handleApi(
-			createRequest('/api/emails/7', 's3cret', { method: 'DELETE' }),
-			createEnv(db, { RAW_BUCKET: bucket }),
+			createRequest('/api/login', '', { method: 'POST', body: JSON.stringify({ password: 'nope' }) }),
+			createEnv(db),
+		);
+
+		expect(response.status).toBe(401);
+		expect(response.headers.get('set-cookie')).toBeNull();
+	});
+
+	it('sets an HttpOnly cookie that authenticates later requests', async () => {
+		const { db } = createDb(() => ({ rows: [] }));
+		const response = await handleApi(
+			createRequest('/api/login', '', { method: 'POST', body: JSON.stringify({ password: 's3cret' }) }),
+			createEnv(db),
 		);
 
 		expect(response.status).toBe(200);
-		expect(calls.some((call) => call.sql.startsWith('DELETE FROM emails'))).toBe(true);
-		expect(deleted).toEqual([['raw/abc.eml', 'html/abc.html']]);
+		const cookie = response.headers.get('set-cookie') ?? '';
+		expect(cookie).toContain('mailbox_session=');
+		expect(cookie).toContain('HttpOnly');
+		expect(cookie).not.toContain('s3cret');
+
+		const session = cookie.split(';')[0] ?? '';
+		const list = await handleApi(createRequest('/api/emails', '', { headers: { cookie: session } }), createEnv(db));
+		expect(list.status).toBe(200);
+	});
+
+	it('clears the cookie on logout', async () => {
+		const { db } = createDb();
+		const response = await handleApi(createRequest('/api/logout', '', { method: 'POST' }), createEnv(db));
+
+		expect(response.status).toBe(200);
+		expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
 	});
 });

@@ -14,23 +14,24 @@ interface EmailSummary {
 	received_at: string | null;
 }
 
-interface ArchivedRow {
-	raw_email: string | null;
-	body_html: string | null;
-}
+const SESSION_COOKIE = 'mailbox_session';
+const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 
 /**
  * JSON API for the bundled web inbox.
  *
- * Every route is authenticated with a bearer token (`AUTH_TOKEN`). The token is
- * compared as a SHA-256 digest so the comparison does not leak its value or
- * length through timing.
+ * `POST /api/login` swaps the single password (`AUTH_TOKEN`) for an HttpOnly
+ * session cookie; `POST /api/logout` clears it. Every other route accepts that
+ * cookie or an `Authorization: Bearer` header. Secrets are compared as SHA-256
+ * digests so the comparison does not leak value or length through timing.
  */
 export async function handleApi(request: Request, env: Env): Promise<Response> {
 	if (!env.AUTH_TOKEN) return jsonError(503, 'AUTH_TOKEN is not configured');
 
-	const provided = bearerToken(request);
-	if (!provided || !(await tokensMatch(provided, env.AUTH_TOKEN))) return jsonError(401, 'Unauthorized');
+	const url = new URL(request.url);
+	if (url.pathname === '/api/login') return login(request, env.AUTH_TOKEN);
+	if (url.pathname === '/api/logout') return logout(request);
+	if (!(await isAuthorized(request, env.AUTH_TOKEN))) return jsonError(401, 'Unauthorized');
 
 	try {
 		return await route(request, env);
@@ -38,6 +39,66 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
 		console.error('API error:', error);
 		return jsonError(500, 'Internal error');
 	}
+}
+
+async function login(request: Request, expected: string): Promise<Response> {
+	if (request.method !== 'POST') return methodNotAllowed('POST');
+
+	let password = '';
+	try {
+		const body = (await request.json()) as { password?: unknown };
+		if (typeof body?.password === 'string') password = body.password;
+	} catch {
+		return jsonError(400, 'Invalid JSON');
+	}
+
+	if (!password || !(await tokensMatch(password, expected))) return jsonError(401, 'Wrong password');
+
+	return Response.json(
+		{ ok: true },
+		{
+			headers: {
+				'cache-control': 'no-store',
+				'set-cookie': `${SESSION_COOKIE}=${await sessionValue(expected)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE}`,
+			},
+		},
+	);
+}
+
+function logout(request: Request): Response {
+	if (request.method !== 'POST') return methodNotAllowed('POST');
+
+	return Response.json(
+		{ ok: true },
+		{
+			headers: {
+				'cache-control': 'no-store',
+				'set-cookie': `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`,
+			},
+		},
+	);
+}
+
+async function isAuthorized(request: Request, expected: string): Promise<boolean> {
+	const provided = bearerToken(request);
+	if (provided) return tokensMatch(provided, expected);
+
+	const session = readCookie(request, SESSION_COOKIE);
+	return session !== null && (await tokensMatch(session, await sessionValue(expected)));
+}
+
+/** Opaque cookie value derived from the password; rotating AUTH_TOKEN logs every session out. */
+async function sessionValue(token: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`mailbox-session:${token}`));
+	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function readCookie(request: Request, name: string): string | null {
+	for (const part of (request.headers.get('cookie') ?? '').split(';')) {
+		const index = part.indexOf('=');
+		if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+	}
+	return null;
 }
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -55,7 +116,6 @@ async function route(request: Request, env: Env): Promise<Response> {
 	if (!Number.isSafeInteger(id) || id <= 0) return jsonError(400, 'Invalid email id');
 
 	if (request.method === 'GET') return getEmail(id, env);
-	if (request.method === 'DELETE') return deleteEmail(id, env);
 	return methodNotAllowed();
 }
 
@@ -113,27 +173,6 @@ async function getEmail(id: number, env: Env): Promise<Response> {
 			htmlArchived: archivedHtml !== null,
 		},
 	});
-}
-
-async function deleteEmail(id: number, env: Env): Promise<Response> {
-	const row = await env.DB.prepare('SELECT raw_email, body_html FROM emails WHERE id = ?').bind(id).first<ArchivedRow>();
-	if (!row) return jsonError(404, 'Not found');
-
-	const result = await env.DB.prepare('DELETE FROM emails WHERE id = ?').bind(id).run();
-	if (!result.success) throw new Error('D1: Failed to delete email');
-
-	// Delete the row first. A failed blob delete leaves an orphan, while the
-	// opposite order could leave a row pointing at a missing blob.
-	const keys = [archivedKey(row.raw_email), archivedKey(row.body_html)].filter((key): key is string => key !== null);
-	if (keys.length > 0 && env.RAW_BUCKET) {
-		try {
-			await env.RAW_BUCKET.delete(keys);
-		} catch (error) {
-			console.error('R2: Failed to delete archived email fields:', error);
-		}
-	}
-
-	return json({ ok: true });
 }
 
 async function readArchivedHtml(key: string, env: Env): Promise<string | null> {
@@ -203,6 +242,6 @@ function jsonError(status: number, error: string): Response {
 	return Response.json({ error }, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-function methodNotAllowed(): Response {
-	return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { allow: 'GET, DELETE' } });
+function methodNotAllowed(allow = 'GET'): Response {
+	return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { allow } });
 }

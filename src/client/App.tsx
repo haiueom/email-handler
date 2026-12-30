@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
-const TOKEN_KEY = 'email-client-token';
 const PAGE_SIZE = 50;
 
 type Tab = 'html' | 'text';
@@ -45,11 +44,8 @@ class ApiError extends Error {
 	}
 }
 
-async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
-	const headers = new Headers(init.headers);
-	headers.set('authorization', `Bearer ${token}`);
-
-	const response = await fetch(path, { ...init, headers, cache: 'no-store' });
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const response = await fetch(path, { ...init, cache: 'no-store' });
 	if (!response.ok) {
 		let message = response.statusText || 'Request failed';
 		try {
@@ -116,26 +112,49 @@ function HtmlBody({ html }: { html: string }) {
 }
 
 export default function App() {
-	const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) ?? '');
+	const [view, setView] = useState<'checking' | 'locked' | 'open'>('checking');
 	const [notice, setNotice] = useState('');
 
-	const lock = useCallback((message = '') => {
-		sessionStorage.removeItem(TOKEN_KEY);
-		setToken('');
+	useEffect(() => {
+		let live = true;
+		api<ListResponse>('/api/emails?limit=1')
+			.then(() => {
+				if (live) setView('open');
+			})
+			.catch((error: unknown) => {
+				if (!live) return;
+				setView('locked');
+				if (!(error instanceof ApiError) || error.status !== 401) setNotice(messageOf(error));
+			});
+		return () => {
+			live = false;
+		};
+	}, []);
+
+	const lock = useCallback(async (message = '') => {
+		await api('/api/logout', { method: 'POST' }).catch(() => undefined);
 		setNotice(message);
+		setView('locked');
 	}, []);
 
-	const expire = useCallback(() => lock('Session expired. Enter the token again.'), [lock]);
-	const unlock = useCallback((next: string) => {
-		sessionStorage.setItem(TOKEN_KEY, next);
-		setToken(next);
-		setNotice('');
-	}, []);
+	if (view === 'checking') {
+		return (
+			<div className="overlay">
+				<div className="login-card">
+					<p className="muted">Loading…</p>
+				</div>
+			</div>
+		);
+	}
 
-	return token ? <Mailbox token={token} onLock={() => lock()} onExpired={expire} /> : <Login onUnlock={unlock} notice={notice} />;
+	if (view === 'open') {
+		return <Mailbox onLock={() => void lock()} onExpired={() => void lock('Session expired. Enter the password again.')} />;
+	}
+
+	return <Login notice={notice} onUnlock={() => setView('open')} />;
 }
 
-function Login({ onUnlock, notice }: { onUnlock: (token: string) => void; notice: string }) {
+function Login({ onUnlock, notice }: { onUnlock: () => void; notice: string }) {
 	const [value, setValue] = useState('');
 	const [error, setError] = useState(notice);
 	const [busy, setBusy] = useState(false);
@@ -147,16 +166,19 @@ function Login({ onUnlock, notice }: { onUnlock: (token: string) => void; notice
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		const candidate = value.trim();
-		if (!candidate || busy) return;
+		if (!value || busy) return;
 
 		setBusy(true);
 		setError('');
 		try {
-			await api<ListResponse>('/api/emails?limit=1', candidate);
-			onUnlock(candidate);
+			await api('/api/login', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ password: value }),
+			});
+			onUnlock();
 		} catch (caught) {
-			setError(caught instanceof ApiError && caught.status === 401 ? 'Wrong token.' : messageOf(caught));
+			setError(caught instanceof ApiError && caught.status === 401 ? 'Wrong password.' : messageOf(caught));
 		} finally {
 			setBusy(false);
 		}
@@ -166,13 +188,11 @@ function Login({ onUnlock, notice }: { onUnlock: (token: string) => void; notice
 		<div className="overlay">
 			<form className="login-card" onSubmit={submit}>
 				<h1>Mailbox</h1>
-				<p className="muted">
-					Enter the <code>AUTH_TOKEN</code> configured for this Worker.
-				</p>
-				<label htmlFor="token">Access token</label>
+				<p className="muted">Enter the password to read this mailbox.</p>
+				<label htmlFor="password">Password</label>
 				<input
 					ref={inputRef}
-					id="token"
+					id="password"
 					type="password"
 					autoComplete="current-password"
 					value={value}
@@ -182,7 +202,7 @@ function Login({ onUnlock, notice }: { onUnlock: (token: string) => void; notice
 				<p className="error" role="alert">
 					{error}
 				</p>
-				<button type="submit" className="primary" disabled={busy || value.trim() === ''}>
+				<button type="submit" className="primary" disabled={busy || value === ''}>
 					{busy ? 'Checking…' : 'Unlock'}
 				</button>
 			</form>
@@ -190,7 +210,7 @@ function Login({ onUnlock, notice }: { onUnlock: (token: string) => void; notice
 	);
 }
 
-function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => void; onExpired: () => void }) {
+function Mailbox({ onLock, onExpired }: { onLock: () => void; onExpired: () => void }) {
 	const [searchInput, setSearchInput] = useState('');
 	const [query, setQuery] = useState('');
 	const [emails, setEmails] = useState<EmailSummary[]>([]);
@@ -205,7 +225,6 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 	const [tab, setTab] = useState<Tab>('html');
 	const [refreshKey, setRefreshKey] = useState(0);
 	const [status, setStatus] = useState('');
-	const [deleting, setDeleting] = useState(false);
 	const statusTimer = useRef<number | undefined>(undefined);
 
 	const flash = useCallback((message: string) => {
@@ -235,7 +254,7 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 		setListLoading(true);
 		setListError('');
 
-		api<ListResponse>(`/api/emails?${params}`, token, { signal: controller.signal })
+		api<ListResponse>(`/api/emails?${params}`, { signal: controller.signal })
 			.then((data) => {
 				setEmails(data.emails);
 				setNextOffset(data.nextOffset);
@@ -254,7 +273,7 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 			});
 
 		return () => controller.abort();
-	}, [token, query, refreshKey, onExpired]);
+	}, [query, refreshKey, onExpired]);
 
 	useEffect(() => {
 		if (selectedId === null) {
@@ -269,7 +288,7 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 		setDetailError('');
 		setDetailLoading(true);
 
-		api<DetailResponse>(`/api/emails/${selectedId}`, token, { signal: controller.signal })
+		api<DetailResponse>(`/api/emails/${selectedId}`, { signal: controller.signal })
 			.then((data) => {
 				setDetail(data.email);
 				setTab((current) => (data.email.html ? current : current === 'html' ? 'text' : current));
@@ -287,7 +306,7 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 			});
 
 		return () => controller.abort();
-	}, [selectedId, token, refreshKey, onExpired]);
+	}, [selectedId, refreshKey, onExpired]);
 
 	useEffect(() => {
 		document.body.classList.toggle('reading', selectedId !== null);
@@ -306,7 +325,7 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 
 		setMoreLoading(true);
 		try {
-			const data = await api<ListResponse>(`/api/emails?${params}`, token);
+			const data = await api<ListResponse>(`/api/emails?${params}`);
 			setEmails((current) => [...current, ...data.emails]);
 			setNextOffset(data.nextOffset);
 		} catch (error) {
@@ -317,29 +336,6 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 			setListError(messageOf(error));
 		} finally {
 			setMoreLoading(false);
-		}
-	}
-
-	async function deleteSelected() {
-		if (!detail || deleting) return;
-		if (!window.confirm(`Delete "${subjectOf(detail.subject)}"? This cannot be undone.`)) return;
-
-		setDeleting(true);
-		setDetailError('');
-		try {
-			await api<{ ok: boolean }>(`/api/emails/${detail.id}`, token, { method: 'DELETE' });
-			setEmails((current) => current.filter((email) => email.id !== detail.id));
-			setSelectedId(null);
-			setDetail(null);
-			flash('Message deleted.');
-		} catch (error) {
-			if (error instanceof ApiError && error.status === 401) {
-				onExpired();
-				return;
-			}
-			setDetailError(messageOf(error));
-		} finally {
-			setDeleting(false);
 		}
 	}
 
@@ -452,9 +448,6 @@ function Mailbox({ token, onLock, onExpired }: { token: string; onLock: () => vo
 										</div>
 									) : null}
 								</div>
-								<button type="button" className="danger" onClick={deleteSelected} disabled={!detail || deleting}>
-									{deleting ? 'Deleting…' : 'Delete'}
-								</button>
 							</header>
 
 							{detail ? (

@@ -120,7 +120,6 @@ button {
 }
 
 .ghost,
-.danger,
 .primary {
 	border: 0;
 	border-radius: 8px;
@@ -140,13 +139,6 @@ button {
 	font-weight: 600;
 }
 
-.danger {
-	color: var(--danger);
-}
-
-.danger:hover {
-	background: var(--danger-soft);
-}
 
 button:disabled {
 	cursor: default;

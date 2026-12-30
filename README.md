@@ -278,9 +278,10 @@ The API returns `503` when `AUTH_TOKEN` is unset, so a forgotten secret cannot e
 
 | Endpoint                  | Method   | Description                                                    |
 | ------------------------- | -------- | -------------------------------------------------------------- |
+| `/api/login`              | `POST`   | `{ "password": "..." }` sets the HttpOnly session cookie       |
+| `/api/logout`             | `POST`   | Clears the session cookie                                      |
 | `/api/emails`             | `GET`    | List newest first. Query: `limit` (1-100), `offset`, `q`        |
 | `/api/emails/:id`         | `GET`    | Full message; archived HTML is resolved from R2                |
-| `/api/emails/:id`         | `DELETE` | Delete the row and its archived R2 objects                     |
 
 The client renders HTML inside a sandboxed iframe with its own CSP. Remote images, stylesheets and fonts are always blocked — only `data:` images render, so tracking pixels never fire. There is no image toggle. `prefers-color-scheme` drives the light/dark theme, and the layout collapses to a list/reader view on phones.
 
