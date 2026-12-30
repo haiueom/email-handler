@@ -1,7 +1,7 @@
 -- DESTRUCTIVE: deletes every stored email.
 -- Only run this on purpose. schema.sql never drops data.
 --
--- wrangler d1 execute email-db --local --file=reset.sql
--- wrangler d1 execute email-db --remote --file=reset.sql
+-- pnpm exec cf d1 migrations apply <database-id> --local --dir . --pattern "reset.sql"
+-- pnpm exec cf d1 migrations apply <database-id> --dir . --pattern "reset.sql"
 
 DROP TABLE IF EXISTS emails;

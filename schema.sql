@@ -25,5 +25,5 @@ CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails (sender);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_emails_message_id ON emails (message_id);
 
 -- run with:
--- wrangler d1 execute email-db --local --file=schema.sql
--- wrangler d1 execute email-db --remote --file=schema.sql
+-- pnpm exec cf d1 migrations apply <database-id> --local --dir . --pattern "schema.sql"
+-- pnpm exec cf d1 migrations apply <database-id> --dir . --pattern "schema.sql"

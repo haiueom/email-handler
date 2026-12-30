@@ -1,8 +1,8 @@
 -- One-time migration for databases created before the dedupe key existed.
 -- Run once per database, then use schema.sql for everything else.
 --
--- wrangler d1 execute email-db --local --file=migrations/001-add-message-id.sql
--- wrangler d1 execute email-db --remote --file=migrations/001-add-message-id.sql
+-- pnpm exec cf d1 migrations apply <database-id> --local --dir ./migrations
+-- pnpm exec cf d1 migrations apply <database-id> --dir ./migrations
 --
 -- ALTER TABLE fails if the column is already there; that is expected and means
 -- the migration has already been applied.

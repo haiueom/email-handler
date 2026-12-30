@@ -80,19 +80,13 @@ pnpm install
 ### 2. Buat database D1
 
 ```bash
-wrangler d1 create email-db
+pnpm exec cf d1 create --name email-db
 ```
 
-Salin `database_id` dari output dan ganti di `wrangler.jsonc`:
+Salin database ID dari output dan ganti di `cloudflare.config.ts`:
 
-```jsonc
-"d1_databases": [
-  {
-    "binding": "DB",
-    "database_name": "email-db",
-    "database_id": "<database-id-anda>"
-  }
-]
+```ts
+DB: bindings.d1({ name: "email-db", id: "<database-id-anda>" }),
 ```
 
 ### 3. Inisialisasi skema database
@@ -102,22 +96,22 @@ Salin `database_id` dari output dan ganti di `wrangler.jsonc`:
 Upgrade database yang dibuat sebelum kolom dedupe `message_id` ada? Jalankan migrasi sekali jalan dulu:
 
 ```bash
-wrangler d1 execute email-db --local --file=migrations/001-add-message-id.sql
-wrangler d1 execute email-db --remote --file=migrations/001-add-message-id.sql
+pnpm exec cf d1 migrations apply <database-id-anda> --local --dir ./migrations
+pnpm exec cf d1 migrations apply <database-id-anda> --dir ./migrations
 ```
 
 Database baru tidak perlu ini — `schema.sql` sudah membuat kolomnya.
 
-Untuk development lokal:
+Untuk development lokal (`--local` menulis ke `.cloudflare/state`):
 
 ```bash
-wrangler d1 execute email-db --local --file=schema.sql
+pnpm exec cf d1 migrations apply <database-id-anda> --local --dir . --pattern "schema.sql"
 ```
 
 Untuk production:
 
 ```bash
-wrangler d1 execute email-db --remote --file=schema.sql
+pnpm exec cf d1 migrations apply <database-id-anda> --dir . --pattern "schema.sql"
 ```
 
 > Untuk menghapus seluruh data, gunakan `reset.sql` — isinya `DROP TABLE emails` dan menghapus semua pesan tersimpan. Jangan pernah mengarahkan `reset.sql` ke production secara tidak sengaja.
@@ -131,28 +125,28 @@ DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/<id>/<token>
 FALLBACK_EMAIL=you@example.com
 ```
 
-Untuk production, set secret via Wrangler:
+Untuk production, set secret via CLI `cf`:
 
 ```bash
-wrangler secret put DISCORD_WEBHOOK_URL
-wrangler secret put FALLBACK_EMAIL
+pnpm exec cf workers secrets update DISCORD_WEBHOOK_URL --text <value>
+pnpm exec cf workers secrets update FALLBACK_EMAIL --text <value>
 
 # Opsional:
-wrangler secret put TELEGRAM_BOT_TOKEN
-wrangler secret put TELEGRAM_CHAT_ID
-wrangler secret put BLOCKED_EMAILS
-wrangler secret put BLOCK_PATTERNS
+pnpm exec cf workers secrets update TELEGRAM_BOT_TOKEN --text <value>
+pnpm exec cf workers secrets update TELEGRAM_CHAT_ID --text <value>
+pnpm exec cf workers secrets update BLOCKED_EMAILS --text <value>
+pnpm exec cf workers secrets update BLOCK_PATTERNS --text <value>
 
 # Hanya kalau retensi diaktifkan (juga perlu cron trigger):
-wrangler secret put RETENTION_DAYS
+pnpm exec cf workers secrets update RETENTION_DAYS --text 90
 ```
 
 ### 5. Buat bucket R2
 
-`wrangler.jsonc` mendeklarasikan binding `RAW_BUCKET` yang aktif, jadi bucket harus ada sebelum Worker bisa jalan:
+`cloudflare.config.ts` mendeklarasikan binding `RAW_BUCKET` yang aktif, jadi bucket harus ada sebelum Worker bisa jalan:
 
 ```bash
-wrangler r2 bucket create email-raw
+pnpm exec cf r2 buckets create --name email-raw
 ```
 
 ### 6. Development lokal
@@ -225,18 +219,16 @@ Batas inline menjaga baris tetap di bawah batas 1 MB D1; penanda memastikan fiel
 
 ### Arsip pesan besar (R2)
 
-`RAW_BUCKET` adalah binding sungguhan yang dideklarasikan di `wrangler.jsonc` pada `r2_buckets` (bucket `email-raw`), sehingga `pnpm cf-typegen` menghasilkan `RAW_BUCKET: R2Bucket` di `worker-configuration.d.ts`:
+`RAW_BUCKET` adalah binding sungguhan yang dideklarasikan di `cloudflare.config.ts` sebagai `bindings.r2({ name: 'email-raw' })`, sehingga `pnpm cf-typegen` menghasilkan `RAW_BUCKET: R2Bucket` di `worker-configuration.d.ts`:
 
-```jsonc
-"r2_buckets": [
-  { "binding": "RAW_BUCKET", "bucket_name": "email-raw" }
-]
+```ts
+RAW_BUCKET: bindings.r2({ name: "email-raw" }),
 ```
 
 Buat bucket-nya sekali per akun:
 
 ```bash
-wrangler r2 bucket create email-raw
+pnpm exec cf r2 buckets create --name email-raw
 ```
 
 `storeRaw()` mengunggah MIME mentah yang besar atau bukan UTF-8 ke `raw/<sha256>.eml` dan D1 menyimpan penunjuk (`[raw MIME archived in R2: …]`). `storeField()` melakukan hal yang sama untuk `body_html` yang terlalu besar (`html/<sha256>.html`). MIME biner tidak pernah di-decode inline. Kalau unggahan gagal, error dicatat dan penanda tetap dipakai sehingga baris tetap tersimpan. Tanpa binding (misalnya dev lokal sebelum bucket dibuat), yang disimpan adalah penanda eksplisit.
@@ -249,7 +241,7 @@ Panggilan Discord dan Telegram mencoba ulang hingga 3 kali pada `408`/`425`/`429
 
 ### Retensi data (opt-in)
 
-Penghapusan **mati secara default**. `wrangler.jsonc` dikirim dengan blok `triggers` dalam keadaan dikomentari, jadi Cloudflare tidak pernah memanggil `scheduled()` dan email disimpan selamanya.
+Penghapusan **mati secara default**. `cloudflare.config.ts` dikirim dengan blok `triggers` dalam keadaan dikomentari, jadi Cloudflare tidak pernah memanggil `scheduled()` dan email disimpan selamanya.
 
 Kemampuannya tetap ada di kode untuk siapa pun yang membutuhkannya:
 
@@ -258,27 +250,26 @@ Kemampuannya tetap ada di kode untuk siapa pun yang membutuhkannya:
 - `scheduled()` di `src/index.ts` membaca `RETENTION_DAYS`, berhenti kalau `null`, dan menjalankan pembersihan di dalam `ctx.waitUntil()`; kegagalan dicatat ke log dan tidak menggagalkan invocation.
 - Baris yang kedaluwarsa dipilih dulu (`listArchivedRawKeys()`), lalu dihapus, lalu blob R2 yang ditunjuk ikut dihapus, dalam batch 1000 key.
 
-Untuk mengaktifkan: buka komentar blok `triggers` di `wrangler.jsonc`, deploy, lalu `wrangler secret put RETENTION_DAYS` (misal `90`). Tanpa cron trigger handler tidak pernah dipanggil, jadi secret saja tidak mengubah apa pun.
+Untuk mengaktifkan: buka komentar blok `triggers` di `cloudflare.config.ts`, deploy, lalu `pnpm exec cf workers secrets update RETENTION_DAYS --text 90`. Tanpa cron trigger handler tidak pernah dipanggil, jadi secret saja tidak mengubah apa pun.
 
 Untuk menghapus tabel secara sengaja, jalankan `reset.sql` — itu jalur destruktif lainnya, dan sifatnya manual.
 
 ## CI
 
-GitHub Actions menjalankan typecheck, Prettier, dan test pada push/PR ke `main`/`master` (lihat `.github/workflows/ci.yml`). Job-nya berjalan di Node 22 karena `wrangler` 4.x butuh Node >= 22.12 dan `vitest` 5 juga butuh >= 22.12.
+GitHub Actions menjalankan typecheck, Prettier, test, dan bundle dry-run pada push/PR ke `main`/`master` (lihat `.github/workflows/ci.yml`). Job-nya berjalan di Node 22 karena `@cloudflare/vite-plugin` 2.x butuh Node >= 22 dan `vitest` 5 juga butuh >= 22.12.
 
 Push ke `main` juga memicu integrasi Cloudflare Workers Builds, yang build dan deploy Worker secara otomatis — tidak perlu `pnpm deploy` manual.
 
 ## Scripts
 
 ```bash
-pnpm dev          # Dev lokal via wrangler
-pnpm deploy       # Verifikasi, lalu deploy ke Cloudflare
-pnpm deploy-min   # Verifikasi, lalu deploy dengan minifikasi
+pnpm dev          # Dev lokal (Vite + Worker via plugin Cloudflare)
+pnpm deploy       # Verifikasi, build, lalu deploy ke Cloudflare
 pnpm cf-typegen   # Generate tipe binding Cloudflare
 pnpm typecheck    # Menjalankan pemeriksaan tipe TypeScript
 pnpm test         # Menjalankan unit test (Vitest)
-pnpm format:check # Pemeriksaan Prettier untuk src/ dan tests/
-pnpm bundle:check # wrangler deploy --dry-run (validitas bundle)
+pnpm format:check # Pemeriksaan Prettier untuk src/, tests/, cloudflare.config.ts
+pnpm bundle:check # Build, lalu cf deploy --dry-run (validitas bundle)
 pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Menjalankan pemeriksaan TypeScript + Prettier
 ```

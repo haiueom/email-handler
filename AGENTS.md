@@ -32,11 +32,11 @@ email-handler/
 ├── schema.sql                # D1 schema (idempotent, never drops data)
 ├── reset.sql                 # DESTRUCTIVE: DROP TABLE emails (manual only)
 ├── migrations/               # One-time upgrades for existing databases
-├── wrangler.jsonc            # Cloudflare Workers config
+├── cloudflare.config.ts     # Worker config (bindings, assets, assets routing, triggers)
 ├── .pre-commit-config.yaml   # Pre-commit hooks
 ├── .github/workflows/ci.yml  # CI workflow
 ├── tests/                    # Unit tests (Vitest)
-└── worker-configuration.d.ts # Generated types (wrangler types)
+└── worker-configuration.d.ts # Generated types (cf workers types)
 ```
 
 ## Architecture
@@ -103,23 +103,22 @@ pnpm dev          # Vite + Worker dev server (Cloudflare plugin)
 pnpm build        # Build the React client and Worker bundle
 pnpm preview      # Build, then preview in the Workers runtime
 pnpm deploy       # Verify, build, then deploy to Cloudflare
-pnpm deploy-min   # Verify, build, then deploy with minification
-pnpm cf-typegen   # Regenerate worker-configuration.d.ts from wrangler.jsonc
+pnpm cf-typegen   # Regenerate worker-configuration.d.ts from cloudflare.config.ts
 pnpm typecheck    # Run TypeScript type checks
 pnpm test         # Run unit tests (Vitest)
-pnpm format:check # Prettier check for src/ and tests/
-pnpm bundle:check # Build, then wrangler deploy --dry-run (bundle validity)
+pnpm format:check # Prettier check for src/, tests/ and cloudflare.config.ts
+pnpm bundle:check # Build, then cf deploy --dry-run (bundle validity)
 pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Run TypeScript + Prettier checks
 ```
 
 ## Environment Variables
 
-All configured in Wrangler secrets or `.dev.vars`:
+All configured in Worker secrets or `.dev.vars`: (`DB` and `RAW_BUCKET` come from bindings in `cloudflare.config.ts`)
 
 | Variable              | Type     | Usage                                  |
 | --------------------- | -------- | -------------------------------------- |
-| `DB`                  | Binding  | D1 database (configured in wrangler)   |
+| `DB`                  | Binding  | D1 database (configured in `cloudflare.config.ts`) |
 | `DISCORD_WEBHOOK_URL` | Optional | Discord webhook for notifications      |
 | `TELEGRAM_BOT_TOKEN`  | Optional | Telegram bot token from @BotFather     |
 | `TELEGRAM_CHAT_ID`    | Optional | Telegram chat ID for notifications     |
@@ -182,20 +181,20 @@ The inline cap keeps a row under D1's 1 MB row limit; the marker means a field i
 
 ### Large message archival (R2)
 
-`RAW_BUCKET` is a real binding declared in `wrangler.jsonc` under `r2_buckets` (bucket `email-raw`), so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`. It is not declared in `src/env.d.ts`.
+`RAW_BUCKET` is a real binding declared in `cloudflare.config.ts` as `bindings.r2({ name: 'email-raw' })`, so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`. It is not declared in `src/env.d.ts`.
 
 Fields over 256 KB are archived instead of discarded:
 
 - `storeRaw()` in `src/email.ts` uploads a large or non-UTF-8 raw MIME to `raw/<sha256>.eml` and stores `[raw MIME archived in R2: raw/<sha256>.eml]` in `raw_email`. Binary MIME is never decoded inline: a lossy decode could not be parsed back.
 - `storeField()` does the same for an oversized `body_html` (`html/<sha256>.html`); an oversized `body_text` is truncated by `clampText()` with an explicit marker, because it is the searchable column.
 - If the upload fails, it logs the error and falls back to the marker, so the D1 row is still written.
-- Without the binding (e.g. local dev before `wrangler r2 bucket create`), behaviour is unchanged: an explicit marker is stored.
+- Without the binding (e.g. local dev before `cf r2 buckets create --name email-raw`), behaviour is unchanged: an explicit marker is stored.
 
-Rename the bucket by editing the `bucket_name` in `wrangler.jsonc`, then re-run `pnpm cf-typegen`.
+Rename the bucket by editing `bindings.r2({ name: ... })` in `cloudflare.config.ts`, then re-run `pnpm cf-typegen`.
 
 ### Data retention (opt-in)
 
-Deletion is **off by default**. `wrangler.jsonc` ships with the `triggers` block commented out, so Cloudflare never invokes `scheduled()` and emails are kept indefinitely.
+Deletion is **off by default**. `cloudflare.config.ts` ships with the `triggers` block commented out, so Cloudflare never invokes `scheduled()` and emails are kept indefinitely.
 
 The capability is in the code for anyone who wants it:
 
@@ -204,7 +203,7 @@ The capability is in the code for anyone who wants it:
 - `scheduled()` in `src/index.ts` reads `RETENTION_DAYS`, skips when it is `null`, and runs the cleanup inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
 - Expired rows are selected first (`listArchivedRawKeys()`), then deleted, then the R2 blobs they pointed at are removed too, in batches of 1000 keys. Without that the pointers would vanish but the objects would stay forever.
 
-To enable it: uncomment the `triggers` block in `wrangler.jsonc`, deploy, then `wrangler secret put RETENTION_DAYS` (e.g. `90`). Without a cron trigger the handler is never called, so the secret alone changes nothing.
+To enable it: uncomment the `triggers` block in `cloudflare.config.ts`, deploy, then `cf workers secrets update RETENTION_DAYS --text 90`. Without a cron trigger the handler is never called, so the secret alone changes nothing.
 
 To wipe the table on purpose, run `reset.sql` — that is the other destructive path, and it is manual.
 
@@ -220,8 +219,8 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
 
 ## Type Safety
 
-- `worker-configuration.d.ts` generated from `wrangler.jsonc` via `pnpm cf-typegen`; only bindings declared in `wrangler.jsonc` (e.g. `DB`) survive regeneration. `wrangler types` also reads `.dev.vars`, which is gitignored, so on a fresh clone it would drop every secret-derived field
-- `src/env.d.ts` declares the secret-derived env vars (`DISCORD_WEBHOOK_URL`, `FALLBACK_EMAIL`, `TELEGRAM_*`, `BLOCKED_EMAILS`, `BLOCK_PATTERNS`). It merges into the generated `interface Env` through declaration merging, so `pnpm cf-typegen` can be re-run anywhere without breaking `pnpm typecheck`
+- `worker-configuration.d.ts` generated from `cloudflare.config.ts` via `pnpm cf-typegen` (`cf workers types -o worker-configuration.d.ts`); only bindings declared in `cloudflare.config.ts` (e.g. `DB`, `RAW_BUCKET`, `AUTH_TOKEN`) survive regeneration. `cf workers types` does not read `.dev.vars`, which is gitignored, so on a fresh clone it would drop every secret-derived field
+- `src/env.d.ts` declares the optional env vars that are not bindings in `cloudflare.config.ts` (`DISCORD_WEBHOOK_URL`, `FALLBACK_EMAIL`, `TELEGRAM_*`, `BLOCKED_EMAILS`, `BLOCK_PATTERNS`, `RETENTION_DAYS`). It merges into the generated `Env` type through declaration merging, so `pnpm cf-typegen` can be re-run anywhere without breaking `pnpm typecheck`
 - `tsconfig.json` includes both `src/**/*.ts` and `tests/**/*.ts`, so tests are type-checked (Vitest only transpiles, it does not type-check)
 - `noUncheckedIndexedAccess` is on, so `match[1]` / `inserts[0][5]` are `T | undefined` and must be narrowed before use
 - D1 query results typed via `EmailRow` interface
@@ -235,11 +234,13 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
     FALLBACK_EMAIL=you@example.com
     ```
 
-2. Create local D1 database:
+2. Create the local D1 schema (runs `schema.sql` against `.cloudflare/state`):
 
     ```bash
-    wrangler d1 execute email-db --local --file=schema.sql
+    pnpm exec cf d1 migrations apply 074a2cf1-4e48-478e-b3f5-5665690d6601 --local --dir . --pattern "schema.sql"
     ```
+
+    The database ID is the `DB` binding in `cloudflare.config.ts`. `cf d1 query --local` is not implemented in cf 1.4.0, so `migrations apply` is the way to run SQL against the local database. A fresh dev server starts with an empty D1, and `/api/emails` then answers 500 `no such table: emails` until this runs.
 
 3. Start dev server:
     ```bash
@@ -251,34 +252,36 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
 1. Create production D1 database:
 
     ```bash
-    wrangler d1 create email-db
-    # Copy database_id to wrangler.jsonc
-    wrangler d1 execute email-db --remote --file=schema.sql
+    pnpm exec cf d1 create --name email-db
+    # Copy the database ID into cloudflare.config.ts:
+    # DB: bindings.d1({ name: 'email-db', id: '<database-id>' })
+    pnpm exec cf d1 migrations apply <database-id> --dir . --pattern "schema.sql"
     ```
 
-    An existing database from before the dedupe column also needs the one-time migration `migrations/001-add-message-id.sql` (see `README.md`).
+    An existing database from before the dedupe column also needs the one-time migration `migrations/001-add-message-id.sql` (see `README.md`): `pnpm exec cf d1 migrations apply <database-id> --dir ./migrations`.
 
-2. Create the R2 bucket. `wrangler.jsonc` declares an active `RAW_BUCKET` binding, so the bucket must exist:
+2. Create the R2 bucket. `cloudflare.config.ts` declares an active `RAW_BUCKET` binding, so the bucket must exist:
 
     ```bash
-    wrangler r2 bucket create email-raw
+    pnpm exec cf r2 buckets create --name email-raw
     ```
 
 3. Set secrets:
 
     ```bash
-    wrangler secret put DISCORD_WEBHOOK_URL
-    wrangler secret put FALLBACK_EMAIL
+    pnpm exec cf workers secrets update AUTH_TOKEN --text <value>
+    pnpm exec cf workers secrets update DISCORD_WEBHOOK_URL --text <value>
+    pnpm exec cf workers secrets update FALLBACK_EMAIL --text <value>
     # Optional:
-    wrangler secret put TELEGRAM_BOT_TOKEN
-    wrangler secret put TELEGRAM_CHAT_ID
-    wrangler secret put BLOCKED_EMAILS
-    wrangler secret put BLOCK_PATTERNS
+    pnpm exec cf workers secrets update TELEGRAM_BOT_TOKEN --text <value>
+    pnpm exec cf workers secrets update TELEGRAM_CHAT_ID --text <value>
+    pnpm exec cf workers secrets update BLOCKED_EMAILS --text <value>
+    pnpm exec cf workers secrets update BLOCK_PATTERNS --text <value>
     # Only when retention is enabled (needs a cron trigger too):
-    wrangler secret put RETENTION_DAYS
+    pnpm exec cf workers secrets update RETENTION_DAYS --text 90
     ```
 
-4. Deploy. Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys automatically; `pnpm deploy` is only needed for a manual deploy from a local machine. Workers Builds needs the build command `pnpm build` and the deploy command `npx wrangler deploy`; with an empty build command there is no `dist/` and Wrangler fails on the missing `assets.directory`:
+4. Deploy. Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys automatically; `pnpm deploy` is only needed for a manual deploy from a local machine. Workers Builds needs the build command `pnpm build` and the deploy command `pnpm exec cf deploy --prebuilt` (deploying the build output that `pnpm build` just wrote to `.cloudflare/output`):
 
     ```bash
     pnpm deploy

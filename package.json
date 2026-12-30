@@ -3,16 +3,15 @@
 	"version": "1.0.0",
 	"type": "module",
 	"scripts": {
-		"deploy": "pnpm verify && wrangler deploy",
-		"deploy-min": "pnpm verify && wrangler deploy --minify",
+		"deploy": "pnpm verify && cf deploy",
 		"dev": "vite dev",
 		"build": "vite build",
 		"preview": "vite build && vite preview",
-		"cf-typegen": "wrangler types",
+		"cf-typegen": "cf workers types -o worker-configuration.d.ts",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
-		"format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"tests/**/*.ts\"",
-		"bundle:check": "vite build && wrangler deploy --dry-run",
+		"format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"tests/**/*.ts\" \"cloudflare.config.ts\"",
+		"bundle:check": "cf deploy --dry-run",
 		"verify": "pnpm typecheck && pnpm format:check && pnpm test && pnpm bundle:check",
 		"precommit": "pnpm typecheck && pnpm format:check"
 	},
@@ -22,14 +21,14 @@
 		"react-dom": "^19.3.1"
 	},
 	"devDependencies": {
-		"@cloudflare/vite-plugin": "1.72.4",
+		"@cloudflare/vite-plugin": "2.2.3",
 		"@types/react": "^19.3.4",
 		"@types/react-dom": "^19.3.0",
 		"@vitejs/plugin-react": "^6.4.0",
+		"cf": "^1.4.0",
 		"prettier": "^3.10.3",
 		"typescript": "^7.1.2",
 		"vite": "^8.4.6",
-		"vitest": "^5.1.2",
-		"wrangler": "^4.177.0"
+		"vitest": "^5.1.2"
 	}
 }

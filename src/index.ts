@@ -15,7 +15,7 @@ export default {
 	/**
 	 * Retention cleanup, opt-in.
 	 *
-	 * Cloudflare only calls this when `wrangler.jsonc` declares a cron trigger.
+	 * Cloudflare only calls this when `cloudflare.config.ts` declares a cron trigger.
 	 * This project ships without one, so `scheduled()` never runs here. Enable it
 	 * by uncommenting the `triggers` block and setting `RETENTION_DAYS`.
 	 *

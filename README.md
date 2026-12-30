@@ -84,19 +84,13 @@ pnpm install
 ### 2. Create D1 database
 
 ```bash
-wrangler d1 create email-db
+pnpm exec cf d1 create --name email-db
 ```
 
-Copy the `database_id` from the output and replace it in `wrangler.jsonc`:
+Copy the database ID from the output and replace it in `cloudflare.config.ts`:
 
-```jsonc
-"d1_databases": [
-  {
-    "binding": "DB",
-    "database_name": "email-db",
-    "database_id": "<your-database-id>"
-  }
-]
+```ts
+DB: bindings.d1({ name: "email-db", id: "<your-database-id>" }),
 ```
 
 ### 3. Initialize the database schema
@@ -106,22 +100,22 @@ Copy the `database_id` from the output and replace it in `wrangler.jsonc`:
 Upgrading a database created before the `message_id` dedupe column? Run the one-time migration first:
 
 ```bash
-wrangler d1 execute email-db --local --file=migrations/001-add-message-id.sql
-wrangler d1 execute email-db --remote --file=migrations/001-add-message-id.sql
+pnpm exec cf d1 migrations apply <your-database-id> --local --dir ./migrations
+pnpm exec cf d1 migrations apply <your-database-id> --dir ./migrations
 ```
 
 Fresh databases do not need it — `schema.sql` already creates the column.
 
-For local development:
+For local development (`--local` writes to `.cloudflare/state`):
 
 ```bash
-wrangler d1 execute email-db --local --file=schema.sql
+pnpm exec cf d1 migrations apply <your-database-id> --local --dir . --pattern "schema.sql"
 ```
 
 For production:
 
 ```bash
-wrangler d1 execute email-db --remote --file=schema.sql
+pnpm exec cf d1 migrations apply <your-database-id> --dir . --pattern "schema.sql"
 ```
 
 > To wipe the database, use `reset.sql` — it runs `DROP TABLE emails` and deletes every stored message. Never point `reset.sql` at production by accident.
@@ -136,29 +130,29 @@ FALLBACK_EMAIL=you@example.com
 AUTH_TOKEN=dev-token
 ```
 
-For production, set secrets via Wrangler:
+For production, set secrets via the `cf` CLI:
 
 ```bash
-wrangler secret put AUTH_TOKEN
-wrangler secret put DISCORD_WEBHOOK_URL
-wrangler secret put FALLBACK_EMAIL
+pnpm exec cf workers secrets update AUTH_TOKEN --text <value>
+pnpm exec cf workers secrets update DISCORD_WEBHOOK_URL --text <value>
+pnpm exec cf workers secrets update FALLBACK_EMAIL --text <value>
 
 # Optional:
-wrangler secret put TELEGRAM_BOT_TOKEN
-wrangler secret put TELEGRAM_CHAT_ID
-wrangler secret put BLOCKED_EMAILS
-wrangler secret put BLOCK_PATTERNS
+pnpm exec cf workers secrets update TELEGRAM_BOT_TOKEN --text <value>
+pnpm exec cf workers secrets update TELEGRAM_CHAT_ID --text <value>
+pnpm exec cf workers secrets update BLOCKED_EMAILS --text <value>
+pnpm exec cf workers secrets update BLOCK_PATTERNS --text <value>
 
 # Only when retention is enabled (it also needs a cron trigger):
-wrangler secret put RETENTION_DAYS
+pnpm exec cf workers secrets update RETENTION_DAYS --text 90
 ```
 
 ### 5. Create the R2 bucket
 
-`wrangler.jsonc` declares an active `RAW_BUCKET` binding, so the bucket must exist before the Worker can start:
+`cloudflare.config.ts` declares an active `RAW_BUCKET` binding, so the bucket must exist before the Worker can start:
 
 ```bash
-wrangler r2 bucket create email-raw
+pnpm exec cf r2 buckets create --name email-raw
 ```
 
 ### 6. Local development
@@ -171,7 +165,7 @@ Vite serves the React inbox and runs the Worker (with local D1/R2) through the C
 
 ### 7. Deploy
 
-Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. Its build command must be `pnpm build` (deploy command stays `npx wrangler deploy`): without the Vite build there is no `dist/`, and Wrangler then fails with `The assets property in your configuration is missing the required directory property`. To deploy from your machine instead:
+Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. Its build command must be `pnpm build` and its deploy command `pnpm exec cf deploy --prebuilt` (deploying the build output written to `.cloudflare/output`); without the Vite build there is nothing to deploy. To deploy from your machine instead:
 
 ```bash
 pnpm deploy
@@ -235,18 +229,16 @@ The inline cap keeps a row under D1's 1 MB row limit; the marker means a field i
 
 ### Large message archival (R2)
 
-`RAW_BUCKET` is a real binding declared in `wrangler.jsonc` under `r2_buckets` (bucket `email-raw`), so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`:
+`RAW_BUCKET` is a real binding declared in `cloudflare.config.ts` as `bindings.r2({ name: 'email-raw' })`, so `pnpm cf-typegen` generates `RAW_BUCKET: R2Bucket` into `worker-configuration.d.ts`:
 
-```jsonc
-"r2_buckets": [
-  { "binding": "RAW_BUCKET", "bucket_name": "email-raw" }
-]
+```ts
+RAW_BUCKET: bindings.r2({ name: "email-raw" }),
 ```
 
 Create the bucket once per account:
 
 ```bash
-wrangler r2 bucket create email-raw
+pnpm exec cf r2 buckets create --name email-raw
 ```
 
 `storeRaw()` uploads a large or non-UTF-8 raw MIME to `raw/<sha256>.eml` and D1 stores a pointer (`[raw MIME archived in R2: …]`). `storeField()` does the same for oversized `body_html` (`html/<sha256>.html`). Binary MIME is never decoded inline. If the upload fails, the handler logs it and falls back to the marker, so the row is still written. Without the binding (for example local dev before the bucket exists), an explicit marker is stored instead.
@@ -259,7 +251,7 @@ Discord and Telegram calls retry up to 3 times on `408`/`425`/`429`/`5xx`, honou
 
 ### Data retention (opt-in)
 
-Deletion is **off by default**. `wrangler.jsonc` ships with the `triggers` block commented out, so Cloudflare never invokes `scheduled()` and emails are kept indefinitely.
+Deletion is **off by default**. `cloudflare.config.ts` ships with the `triggers` block commented out, so Cloudflare never invokes `scheduled()` and emails are kept indefinitely.
 
 The capability is in the code for anyone who wants it:
 
@@ -268,7 +260,7 @@ The capability is in the code for anyone who wants it:
 - `scheduled()` in `src/index.ts` reads `RETENTION_DAYS`, skips when it is `null`, and runs the cleanup inside `ctx.waitUntil()`; failures are logged and never fail the invocation.
 - Expired rows are selected first (`listArchivedRawKeys()`), then deleted, then the R2 blobs they pointed at are removed too, in batches of 1000 keys.
 
-To enable it: uncomment the `triggers` block in `wrangler.jsonc`, deploy, then `wrangler secret put RETENTION_DAYS` (e.g. `90`). Without a cron trigger the handler is never called, so the secret alone changes nothing.
+To enable it: uncomment the `triggers` block in `cloudflare.config.ts`, deploy, then `pnpm exec cf workers secrets update RETENTION_DAYS --text 90`. Without a cron trigger the handler is never called, so the secret alone changes nothing.
 
 To wipe the table on purpose, run `reset.sql` — that is the other destructive path, and it is manual.
 
@@ -294,7 +286,7 @@ The client renders HTML inside a sandboxed iframe with its own CSP. Remote image
 
 ## CI
 
-GitHub Actions runs typecheck, Prettier, and tests on push/PR to `main`/`master` (see `.github/workflows/ci.yml`). The job runs on Node 22 because `wrangler` 4.x requires Node >= 22.12 and `vitest` 5 requires >= 22.12.
+GitHub Actions runs typecheck, Prettier, tests and the bundle dry-run on push/PR to `main`/`master` (see `.github/workflows/ci.yml`). The job runs on Node 22 because `@cloudflare/vite-plugin` 2.x requires Node >= 22 and `vitest` 5 requires >= 22.12.
 
 A push to `main` also triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically — no manual `pnpm deploy` needed.
 
@@ -305,12 +297,11 @@ pnpm dev          # Vite + Worker dev server (Cloudflare plugin)
 pnpm build        # Build the React client and Worker bundle
 pnpm preview      # Build, then preview in the Workers runtime
 pnpm deploy       # Verify, build, then deploy to Cloudflare
-pnpm deploy-min   # Verify, build, then deploy with minification
 pnpm cf-typegen   # Generate Cloudflare binding types
 pnpm typecheck    # Run TypeScript type checks
 pnpm test         # Run unit tests (Vitest)
-pnpm format:check # Prettier check for src/ and tests/
-pnpm bundle:check # Build, then wrangler deploy --dry-run (bundle validity)
+pnpm format:check # Prettier check for src/, tests/ and cloudflare.config.ts
+pnpm bundle:check # Build, then cf deploy --dry-run (bundle validity)
 pnpm verify       # typecheck + format:check + test + bundle:check
 pnpm precommit    # Run TypeScript + Prettier checks
 ```

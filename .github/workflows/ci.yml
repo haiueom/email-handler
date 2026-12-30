@@ -23,7 +23,7 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
-                  # wrangler 4.x requires Node >= 22 and vitest 5 requires >= 22.12.
+                  # @cloudflare/vite-plugin 2.x requires Node >= 22 and vitest 5 requires >= 22.12.
                   node-version: 22
                   cache: pnpm
 

@@ -166,10 +166,13 @@ dist
 .yarn/install-state.gz
 .pnp.\*
 
-# wrangler project
+# wrangler / cf project
 
-.dev.vars
+.dev.vars*
+!.dev.vars.example
+!.env.example
 .wrangler/
+.cloudflare/
 
 # graphify artifacts
 
