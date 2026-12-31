@@ -165,7 +165,7 @@ Vite serves the React inbox and runs the Worker (with local D1/R2) through the C
 
 ### 7. Deploy
 
-Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically. Its build command must be `pnpm build` and its deploy command `pnpm exec cf deploy --prebuilt` (deploying the build output written to `.cloudflare/output`); without the Vite build there is nothing to deploy. To deploy from your machine instead:
+Pushing to `main` runs CI only; this Worker has no Workers Builds connection, so deploys are manual. To deploy from your machine:
 
 ```bash
 pnpm deploy
@@ -289,7 +289,7 @@ The client renders HTML inside a sandboxed iframe with its own CSP. Remote image
 
 GitHub Actions runs typecheck, Prettier, tests and the bundle dry-run on push/PR to `main`/`master` (see `.github/workflows/ci.yml`). The job runs on Node 22 because `@cloudflare/vite-plugin` 2.x requires Node >= 22 and `vitest` 5 requires >= 22.12.
 
-A push to `main` also triggers the Cloudflare Workers Builds integration, which builds and deploys the Worker automatically — no manual `pnpm deploy` needed.
+Deploys are manual (`pnpm deploy`); pushes to `main` only run CI.
 
 ## Scripts
 

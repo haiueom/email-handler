@@ -3,7 +3,7 @@ import { bindings, defineConfig } from 'cf/config';
 export default defineConfig({
 	worker: {
 		name: 'email-handler',
-		compatibilityDate: '2025-05-05',
+		compatibilityDate: '2026-12-31',
 		entrypoint: 'src/index.ts',
 
 		// Workers Logs

@@ -281,7 +281,7 @@ To wipe the table on purpose, run `reset.sql` — that is the other destructive 
     pnpm exec cf workers secrets update RETENTION_DAYS --text 90
     ```
 
-4. Deploy. Pushing to `main` triggers the Cloudflare Workers Builds integration, which builds and deploys automatically; `pnpm deploy` is only needed for a manual deploy from a local machine. Workers Builds needs the build command `pnpm build` and the deploy command `pnpm exec cf deploy --prebuilt` (deploying the build output that `pnpm build` just wrote to `.cloudflare/output`):
+4. Deploy. Pushing to `main` runs CI only; this Worker has no Workers Builds connection, so deploy manually with `pnpm deploy` from a local machine. Workers Builds needs the build command `pnpm build` and the deploy command `pnpm exec cf deploy --prebuilt` (deploying the build output that `pnpm build` just wrote to `.cloudflare/output`):
 
     ```bash
     pnpm deploy

@@ -160,7 +160,7 @@ pnpm dev
 
 ### 7. Deploy
 
-Push ke `main` memicu integrasi Cloudflare Workers Builds, yang build dan deploy otomatis. Kalau mau deploy dari mesin sendiri:
+Push ke `main` hanya menjalankan CI; Worker ini tidak terhubung ke Workers Builds, jadi deploy dilakukan manual. Untuk deploy dari mesin sendiri:
 
 ```bash
 pnpm deploy
@@ -274,7 +274,7 @@ Cookie tidak disimpan di server, jadi `POST /api/logout` hanya menghapus salinan
 
 GitHub Actions menjalankan typecheck, Prettier, test, dan bundle dry-run pada push/PR ke `main`/`master` (lihat `.github/workflows/ci.yml`). Job-nya berjalan di Node 22 karena `@cloudflare/vite-plugin` 2.x butuh Node >= 22 dan `vitest` 5 juga butuh >= 22.12.
 
-Push ke `main` juga memicu integrasi Cloudflare Workers Builds, yang build dan deploy Worker secara otomatis — tidak perlu `pnpm deploy` manual.
+Deploy dilakukan manual (`pnpm deploy`); push ke `main` hanya menjalankan CI.
 
 ## Scripts
 
