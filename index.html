@@ -8,6 +8,14 @@
 		<title>Mailbox</title>
 	</head>
 	<body>
+		<script>
+			(() => {
+				const media = window.matchMedia('(prefers-color-scheme: dark)');
+				const apply = () => document.documentElement.classList.toggle('dark', media.matches);
+				apply();
+				media.addEventListener('change', apply);
+			})();
+		</script>
 		<div id="root"></div>
 		<script type="module" src="/src/client/main.tsx"></script>
 	</body>

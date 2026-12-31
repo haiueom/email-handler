@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { ArrowLeft, Inbox, Lock, Mail, RefreshCw, Search } from 'lucide-react';
+import { toast } from 'sonner';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Toaster } from '@/components/ui/sonner';
+import { cn } from '@/lib/utils';
 
 const PAGE_SIZE = 50;
 
@@ -108,7 +123,7 @@ function wrapEmailHtml(html: string): string {
 
 function HtmlBody({ html }: { html: string }) {
 	const doc = useMemo(() => wrapEmailHtml(html), [html]);
-	return <iframe title="Message HTML" sandbox="" referrerPolicy="no-referrer" srcDoc={doc} />;
+	return <iframe title="Message HTML" sandbox="" referrerPolicy="no-referrer" srcDoc={doc} className="size-full border-0 bg-white" />;
 }
 
 export default function App() {
@@ -139,19 +154,34 @@ export default function App() {
 
 	if (view === 'checking') {
 		return (
-			<div className="overlay">
-				<div className="login-card">
-					<p className="muted">Loading…</p>
+			<>
+				<Toaster />
+				<div className="grid min-h-dvh place-items-center p-5">
+					<Card className="w-[min(380px,100%)]">
+						<CardContent className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+							<Spinner /> Loading…
+						</CardContent>
+					</Card>
 				</div>
-			</div>
+			</>
 		);
 	}
 
 	if (view === 'open') {
-		return <Mailbox onLock={() => void lock()} onExpired={() => void lock('Session expired. Enter the password again.')} />;
+		return (
+			<>
+				<Toaster />
+				<Mailbox onLock={() => void lock()} onExpired={() => void lock('Session expired. Enter the password again.')} />
+			</>
+		);
 	}
 
-	return <Login notice={notice} onUnlock={() => setView('open')} />;
+	return (
+		<>
+			<Toaster />
+			<Login notice={notice} onUnlock={() => setView('open')} />
+		</>
+	);
 }
 
 function Login({ onUnlock, notice }: { onUnlock: () => void; notice: string }) {
@@ -185,27 +215,50 @@ function Login({ onUnlock, notice }: { onUnlock: () => void; notice: string }) {
 	}
 
 	return (
-		<div className="overlay">
-			<form className="login-card" onSubmit={submit}>
-				<h1>Mailbox</h1>
-				<p className="muted">Enter the password to read this mailbox.</p>
-				<label htmlFor="password">Password</label>
-				<input
-					ref={inputRef}
-					id="password"
-					type="password"
-					autoComplete="current-password"
-					value={value}
-					onChange={(event) => setValue(event.target.value)}
-					required
-				/>
-				<p className="error" role="alert">
-					{error}
-				</p>
-				<button type="submit" className="primary" disabled={busy || value === ''}>
-					{busy ? 'Checking…' : 'Unlock'}
-				</button>
-			</form>
+		<div className="grid min-h-dvh place-items-center p-5">
+			<Card className="w-[min(380px,100%)]">
+				<CardHeader>
+					<CardTitle className="flex items-center gap-2 text-xl">
+						<Mail className="size-5" /> Mailbox
+					</CardTitle>
+					<CardDescription>Enter the password to read this mailbox.</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<form className="flex flex-col gap-4" onSubmit={submit}>
+						<div className="flex flex-col gap-2">
+							<label htmlFor="password" className="text-sm font-medium">
+								Password
+							</label>
+							<Input
+								ref={inputRef}
+								id="password"
+								type="password"
+								autoComplete="current-password"
+								value={value}
+								onChange={(event) => setValue(event.target.value)}
+								aria-invalid={Boolean(error)}
+								required
+							/>
+						</div>
+						{error ? (
+							<Alert variant="destructive">
+								<AlertDescription>{error}</AlertDescription>
+							</Alert>
+						) : null}
+						<Button type="submit" disabled={busy || value === ''}>
+							{busy ? (
+								<>
+									<Spinner /> Checking…
+								</>
+							) : (
+								<>
+									<Lock /> Unlock
+								</>
+							)}
+						</Button>
+					</form>
+				</CardContent>
+			</Card>
 		</div>
 	);
 }
@@ -224,16 +277,6 @@ function Mailbox({ onLock, onExpired }: { onLock: () => void; onExpired: () => v
 	const [detailError, setDetailError] = useState('');
 	const [tab, setTab] = useState<Tab>('html');
 	const [refreshKey, setRefreshKey] = useState(0);
-	const [status, setStatus] = useState('');
-	const statusTimer = useRef<number | undefined>(undefined);
-
-	const flash = useCallback((message: string) => {
-		setStatus(message);
-		window.clearTimeout(statusTimer.current);
-		statusTimer.current = window.setTimeout(() => setStatus(''), 2600);
-	}, []);
-
-	useEffect(() => () => window.clearTimeout(statusTimer.current), []);
 
 	useEffect(() => {
 		const timer = window.setTimeout(() => {
@@ -342,108 +385,166 @@ function Mailbox({ onLock, onExpired }: { onLock: () => void; onExpired: () => v
 	const hasHtml = Boolean(detail?.html);
 
 	return (
-		<>
-			<header className="topbar">
-				<div className="brand" aria-hidden="true">
-					Mailbox
+		<div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+			<header className="flex h-14 shrink-0 items-center gap-3 border-b bg-card px-4">
+				<div className="flex items-center gap-2 font-semibold tracking-tight">
+					<Mail className="size-4" />
+					<span className="hidden sm:inline">Mailbox</span>
 				</div>
-				<div className="search">
-					<input
-						type="search"
-						placeholder="Search sender, subject, body"
-						aria-label="Search messages"
-						value={searchInput}
-						onChange={(event) => setSearchInput(event.target.value)}
-						spellCheck={false}
-					/>
+				<div className="max-w-[520px] flex-1">
+					<InputGroup>
+						<InputGroupAddon>
+							<Search />
+						</InputGroupAddon>
+						<InputGroupInput
+							type="search"
+							placeholder="Search sender, subject, body"
+							aria-label="Search messages"
+							value={searchInput}
+							onChange={(event) => setSearchInput(event.target.value)}
+							spellCheck={false}
+						/>
+					</InputGroup>
 				</div>
-				<button
+				<Button
 					type="button"
-					className="ghost"
+					variant="ghost"
+					size="sm"
 					onClick={() => {
 						setRefreshKey((key) => key + 1);
-						flash('Refreshing…');
+						toast('Refreshing…');
 					}}
 				>
-					Refresh
-				</button>
-				<button type="button" className="ghost" onClick={onLock}>
-					Lock
-				</button>
+					<RefreshCw /> Refresh
+				</Button>
+				<Button type="button" variant="ghost" size="sm" onClick={onLock}>
+					<Lock /> Lock
+				</Button>
 			</header>
 
-			<main className="layout">
-				<section className="list-pane" aria-label="Messages">
-					<div className="list-status">
-						<span>{listLoading ? 'Loading…' : `${emails.length} message${emails.length === 1 ? '' : 's'}`}</span>
-						<span className="error" role="alert">
-							{listError}
-						</span>
+			<main className="layout grid min-h-0 flex-1 grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
+				<section className="list-pane flex min-h-0 flex-col border-r bg-muted/30" aria-label="Messages">
+					<div className="flex items-center justify-between gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
+						<Badge variant="secondary">
+							{listLoading ? 'Loading…' : `${emails.length} message${emails.length === 1 ? '' : 's'}`}
+						</Badge>
+						{listError ? <span className="truncate text-destructive">{listError}</span> : null}
 					</div>
 
-					{listLoading && emails.length === 0 ? (
-						<div className="list-placeholder">Loading messages…</div>
-					) : emails.length === 0 ? (
-						<div className="list-placeholder">{query ? 'No messages match your search.' : 'No messages yet.'}</div>
-					) : (
-						<ul className="email-list">
-							{emails.map((email) => {
-								const selected = email.id === selectedId;
-								return (
-									<li key={email.id}>
-										<button
-											type="button"
-											className="item"
-											aria-current={selected ? 'true' : undefined}
-											onClick={() => {
-												setSelectedId(email.id);
-												setDetailError('');
-											}}
-										>
-											<span className="item-top">
-												<span className="item-sender">{email.sender || 'Unknown sender'}</span>
-												<span className="item-date">{formatCompact(email.received_at)}</span>
-											</span>
-											<span className="item-subject">{subjectOf(email.subject)}</span>
-											<span className="item-snippet">{snippetOf(email.snippet) || '(No preview)'}</span>
-										</button>
-									</li>
-								);
-							})}
-						</ul>
-					)}
+					<ScrollArea className="min-h-0 flex-1">
+						{listLoading && emails.length === 0 ? (
+							<div className="flex flex-col gap-4 p-4">
+								{Array.from({ length: 4 }, (_, index) => (
+									<div key={index} className="flex flex-col gap-2">
+										<Skeleton className="h-4 w-2/3" />
+										<Skeleton className="h-4 w-full" />
+										<Skeleton className="h-3 w-4/5" />
+									</div>
+								))}
+							</div>
+						) : emails.length === 0 ? (
+							<Empty className="py-16">
+								<EmptyHeader>
+									<EmptyMedia variant="icon">
+										<Inbox />
+									</EmptyMedia>
+									<EmptyTitle>{query ? 'No matches' : 'No messages yet'}</EmptyTitle>
+									<EmptyDescription>
+										{query ? 'No messages match your search.' : 'Incoming email will show up here.'}
+									</EmptyDescription>
+								</EmptyHeader>
+							</Empty>
+						) : (
+							<ul className="flex flex-col">
+								{emails.map((email) => {
+									const selected = email.id === selectedId;
+									return (
+										<li key={email.id}>
+											<button
+												type="button"
+												aria-current={selected ? 'true' : undefined}
+												onClick={() => {
+													setSelectedId(email.id);
+													setDetailError('');
+												}}
+												className={cn(
+													'flex w-full flex-col gap-1 border-b px-4 py-3 text-left transition-colors hover:bg-accent/60',
+													selected && 'bg-accent shadow-[inset_3px_0_0_var(--color-primary)]',
+												)}
+											>
+												<span className="flex items-baseline justify-between gap-2">
+													<span className="truncate text-sm font-semibold">
+														{email.sender || 'Unknown sender'}
+													</span>
+													<span className="shrink-0 text-xs text-muted-foreground">
+														{formatCompact(email.received_at)}
+													</span>
+												</span>
+												<span className="truncate text-sm">{subjectOf(email.subject)}</span>
+												<span className="line-clamp-2 text-xs text-muted-foreground">
+													{snippetOf(email.snippet) || '(No preview)'}
+												</span>
+											</button>
+										</li>
+									);
+								})}
+							</ul>
+						)}
+					</ScrollArea>
 
 					{nextOffset !== null ? (
-						<button type="button" className="load-more" onClick={loadMore} disabled={moreLoading}>
-							{moreLoading ? 'Loading…' : 'Load more'}
-						</button>
+						<div className="border-t p-3">
+							<Button type="button" variant="outline" className="w-full" onClick={loadMore} disabled={moreLoading}>
+								{moreLoading ? (
+									<>
+										<Spinner /> Loading…
+									</>
+								) : (
+									'Load more'
+								)}
+							</Button>
+						</div>
 					) : null}
 				</section>
 
-				<section className="reader" aria-label="Message">
+				<section className="reader flex min-h-0 min-w-0 flex-col bg-card" aria-label="Message">
 					{selectedId === null ? (
-						<div className="empty">
-							<p>No message selected</p>
-							<p className="muted">Pick a message from the list to read it.</p>
-						</div>
+						<Empty className="flex-1">
+							<EmptyHeader>
+								<EmptyMedia variant="icon">
+									<Mail />
+								</EmptyMedia>
+								<EmptyTitle>No message selected</EmptyTitle>
+								<EmptyDescription>Pick a message from the list to read it.</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
 					) : (
-						<article>
-							<header className="reader-head">
-								<button type="button" className="ghost back" onClick={() => setSelectedId(null)}>
-									Back
-								</button>
-								<div className="head-text">
-									<h1>{detail ? subjectOf(detail.subject) : detailLoading ? 'Loading…' : '(No subject)'}</h1>
+						<article className="flex min-h-0 flex-1 flex-col">
+							<header className="flex items-start gap-3 border-b px-4 py-3">
+								<Button
+									type="button"
+									variant="ghost"
+									size="icon-sm"
+									className="back"
+									aria-label="Back to list"
+									onClick={() => setSelectedId(null)}
+								>
+									<ArrowLeft />
+								</Button>
+								<div className="min-w-0 flex-1">
+									<h1 className="mb-1 text-base leading-snug font-semibold wrap-anywhere">
+										{detail ? subjectOf(detail.subject) : detailLoading ? 'Loading…' : '(No subject)'}
+									</h1>
 									{detail ? (
-										<div className="meta">
-											<span>
-												<b>From</b> {detail.sender || 'Unknown'}
+										<div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+											<span className="wrap-anywhere">
+												<span className="font-medium">From</span> {detail.sender || 'Unknown'}
 											</span>
-											<span>
-												<b>To</b> {detail.recipient || 'Unknown'}
+											<span className="wrap-anywhere">
+												<span className="font-medium">To</span> {detail.recipient || 'Unknown'}
 											</span>
-											<span>
-												<b>Date</b> {formatFull(detail.received_at)}
+											<span className="wrap-anywhere">
+												<span className="font-medium">Date</span> {formatFull(detail.received_at)}
 											</span>
 										</div>
 									) : null}
@@ -451,49 +552,50 @@ function Mailbox({ onLock, onExpired }: { onLock: () => void; onExpired: () => v
 							</header>
 
 							{detail ? (
-								<>
-									<div className="reader-bar">
-										<div className="tabs" role="tablist" aria-label="Message format">
-											<button
-												type="button"
-												role="tab"
-												aria-selected={tab === 'html'}
-												disabled={!hasHtml}
-												onClick={() => setTab('html')}
-											>
+								<Tabs
+									value={tab}
+									onValueChange={(value) => setTab(value as Tab)}
+									className="flex min-h-0 flex-1 flex-col gap-0"
+								>
+									<div className="flex items-center gap-3 border-b bg-muted/30 px-4 py-2">
+										<TabsList>
+											<TabsTrigger value="html" disabled={!hasHtml}>
 												HTML
-											</button>
-											<button type="button" role="tab" aria-selected={tab === 'text'} onClick={() => setTab('text')}>
-												Text
-											</button>
-										</div>
-										<span className="error" role="alert">
-											{detailError}
-										</span>
+											</TabsTrigger>
+											<TabsTrigger value="text">Text</TabsTrigger>
+										</TabsList>
+										{detailError ? (
+											<span className="flex-1 text-right text-xs text-destructive">{detailError}</span>
+										) : null}
 									</div>
-
-									<div className="reader-body">
-										{tab === 'html' && detail.html ? <HtmlBody html={detail.html} /> : null}
-										{tab === 'text' ? <pre>{detail.body_text?.trim() || '(No text body)'}</pre> : null}
-									</div>
-								</>
+									<TabsContent value="html" className="flex min-h-0 flex-1 flex-col">
+										{detail.html ? <HtmlBody html={detail.html} /> : null}
+									</TabsContent>
+									<TabsContent value="text" className="flex min-h-0 flex-1 flex-col">
+										<pre className="min-h-0 flex-1 overflow-auto p-4 font-mono text-[13px] leading-relaxed wrap-anywhere whitespace-pre-wrap">
+											{detail.body_text?.trim() || '(No text body)'}
+										</pre>
+									</TabsContent>
+								</Tabs>
 							) : (
-								<div className="empty">
-									<p className={detailError ? 'error' : 'muted'} role={detailError ? 'alert' : undefined}>
-										{detailLoading ? 'Loading message…' : detailError || 'Message unavailable.'}
-									</p>
+								<div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+									{detailLoading ? (
+										<>
+											<Spinner /> <span className="text-sm text-muted-foreground">Loading message…</span>
+										</>
+									) : detailError ? (
+										<Alert variant="destructive" className="max-w-md">
+											<AlertDescription>{detailError}</AlertDescription>
+										</Alert>
+									) : (
+										<span className="text-sm text-muted-foreground">Message unavailable.</span>
+									)}
 								</div>
 							)}
 						</article>
 					)}
 				</section>
 			</main>
-
-			{status ? (
-				<div className="status" role="status" aria-live="polite">
-					{status}
-				</div>
-			) : null}
-		</>
+		</div>
 	);
 }
